@@ -105,6 +105,11 @@ def parse_goals(output: str) -> tuple[Goal, ...]:
     )
 
 
+def goal_blocks(output: str) -> tuple[tuple[Goal, str], ...]:
+    """Each goal with its lines as the checker printed them, for the prompts of Mode 2."""
+    return tuple((goal, match.group().rstrip("\n")) for match in _GOAL.finditer(output) for goal in parse_goals(match.group()))
+
+
 # ---- candidate terms
 
 _FORBIDDEN_WORD = re.compile(

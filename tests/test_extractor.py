@@ -1,13 +1,14 @@
 """The extractor shows what a proof needs, and nothing that must stay hidden."""
 from __future__ import annotations
 
+from dataclasses import replace
 from statistics import median
 import unittest
 
 from support import load_bench, needs_sources, sources
 
 from svmini.extractor import (
-    ANTT_GUIDE, MAX_FEEDBACK_CHARS, ExtractorOptions, blank_comments, build_interactive_messages,
+    ANTT_GUIDE, BLOCK_RULES, HOLE_NAMES, MAX_FEEDBACK_CHARS, ExtractorOptions, blank_comments, build_interactive_messages,
     build_strict_messages, build_strict_repair_messages, cut_at_hole, extract_context, format_strict_repair_message,
     has_hole, parse, states_a_fact,
 )
@@ -216,6 +217,23 @@ class PromptTest(unittest.TestCase):
         self.assertIn(output, text)
         with self.assertRaises(ValueError):
             build_interactive_messages(self.context, "src/Lib.antt: 3 declaration(s) admitted")
+
+    def test_a_named_hole_is_the_one_that_is_asked_for(self):
+        opened = replace(self.context, target=self.context.target[:-1] + "le-trans ?h1 ?h2", hole="?h2")
+        text = build_interactive_messages(opened, "goal ?h2 in `target_law`\n  ⊢ suc n ≤ m")[1]["content"]
+        self.assertIn("-- Goal: replace ?h2\n", text)
+        self.assertIn("the AnTT term that replaces `?h2`", text)
+        self.assertNotIn("`?`", text)
+
+    def test_a_split_is_asked_with_the_names_that_antt_reads_as_holes(self):
+        text = build_interactive_messages(self.context, "goal ? in `target_law`\n  ⊢ suc n ≤ m", split=True)[1]["content"]
+        self.assertTrue(all(f"`{name}`" in text for name in HOLE_NAMES))
+        self.assertTrue(all(has_hole(f"law = {name}") and not name[1:].isdigit() for name in HOLE_NAMES))
+
+    def test_a_rattle_proof_may_stand_on_several_lines(self):
+        text = build_strict_messages(self.context, BLOCK_RULES)[1]["content"]
+        self.assertIn("several lines", text)
+        self.assertNotIn("One line", text)
 
 
 @needs_sources

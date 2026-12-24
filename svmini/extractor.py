@@ -342,6 +342,7 @@ class ExtractedContext:
     target: str  # ends in `= ?`, with closing brackets behind it if the hole is a record's field
     target_name: str
     omitted: int  # declarations left out to meet the token budget
+    hole: str = "?"  # the hole that is asked for, as the target writes it
 
     def render(self) -> str:
         parts = []
@@ -352,7 +353,7 @@ class ExtractedContext:
             parts.append(f"-- In scope, proofs omitted{note}\n" + self.declarations)
         if self.examples:
             parts.append("-- Finished proofs from this file\n" + "\n\n".join(self.examples))
-        parts.append("-- Goal: replace ?\n" + self.target)
+        parts.append(f"-- Goal: replace {self.hole}\n" + self.target)
         return "\n\n".join(parts) + "\n"
 
 
@@ -525,10 +526,28 @@ Answer with the AnTT term that replaces `?`, and nothing else.
 - No comments, no semicolons, no holes, no declarations. These words are refused: axiom, axioms, postulate, where, unproved, from, use, pub, data, abbrev, steps, mod.
 - Never `first_of (...)` around ordinary terms."""
 
+# For Rattle proofs, which hold records and stand on several lines.
+BLOCK_RULES = """\
+Answer with the AnTT term that replaces `?`, and nothing else.
+- It may stand on several lines. Fields of a record end in semicolons: `record { a = x; b = y }`.
+- Use only names that are imported, listed above, or bound on the left of the goal.
+- No comments, no holes, no declarations.
+- Never `first_of (...)` around ordinary terms."""
+
 INTERACTIVE_RULES = """\
 Answer with the AnTT term that replaces `?`, and nothing else.
 - Use only names that are imported, listed above, or shown in the checker's context.
-- To split a hard goal, leave at most two named holes, `?1` and `?2`, where their types are known.
+- No comments, no holes, no declarations.
+- Never `first_of (...)` around ordinary terms."""
+
+# AnTT reads a name of digits alone, `?1`, as `_` and not as a hole. So these have a letter.
+HOLE_NAMES = ("?h1", "?h2")
+BARE_HOLE = "?h"  # for a clause without binders: of `name = ?` AnTT shows no goal, and of `name = ?h` it does
+
+SPLIT_RULES = """\
+Split this goal. Answer with an AnTT term for `?` that leaves its hard parts open as `?h1`, or as `?h1` and `?h2`, and nothing else.
+- Leave a hole only where its type is known from what stands around it.
+- Use only names that are imported, listed above, or shown in the checker's context.
 - No comments and no declarations.
 - Never `first_of (...)` around ordinary terms."""
 
@@ -536,11 +555,14 @@ MAX_FEEDBACK_CHARS = 1600
 Message = dict[str, str]
 
 
-def build_strict_messages(context: ExtractedContext) -> list[Message]:
-    """Mode 1, first attempt. Built from file text alone, so no checker output can be in it."""
+def build_strict_messages(context: ExtractedContext, rules: str = ANSWER_RULES) -> list[Message]:
+    """Mode 1, first attempt. Built from file text alone, so no checker output can be in it.
+
+    `rules` is ANSWER_RULES for a one-line AnTT term, as ProofBench takes it, or BLOCK_RULES for a Rattle proof.
+    """
     return [
         {"role": "system", "content": f"You prove theorems in AnTT.\n\n{ANTT_GUIDE}"},
-        {"role": "user", "content": f"```antt\n{context.render()}```\n\n{ANSWER_RULES}"},
+        {"role": "user", "content": f"```antt\n{context.render()}```\n\n{rules}"},
     ]
 
 
@@ -558,15 +580,19 @@ def build_strict_repair_messages(first: list[Message], answer: str, error_log: s
     ]
 
 
-def build_interactive_messages(context: ExtractedContext, checker_output: str) -> list[Message]:
-    """Mode 2: the same context with the output of `antt check --allow-holes`, unchanged."""
+def build_interactive_messages(context: ExtractedContext, checker_output: str, split: bool = False) -> list[Message]:
+    """Mode 2: the same context with the output of `antt check --allow-holes`, unchanged.
+
+    With `split` the answer is a term with one or two named holes in it, else a term that closes `context.hole`.
+    """
     if "⊢" not in checker_output:
         raise ValueError("the checker's output shows no goal (`⊢ …`)")
+    rules = (SPLIT_RULES if split else INTERACTIVE_RULES).replace("`?`", f"`{context.hole}`")
     return [
         {"role": "system", "content": f"You prove theorems in AnTT.\n\n{ANTT_GUIDE}"},
         {
             "role": "user",
             "content": f"```antt\n{context.render()}```\n\nThe checker's context and goal:\n\n```\n{checker_output}\n```"
-            f"\n\n{INTERACTIVE_RULES}",
+            f"\n\n{rules}",
         },
     ]

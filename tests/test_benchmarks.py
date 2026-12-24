@@ -14,6 +14,7 @@ from svmini.antt_checker import AnttProject, statement_is_unchanged
 from svmini.benchmarks import clause_hole, field_holes, filled_source, hole_task, one_line, prompt_source, reference_of
 from svmini.extractor import extract_context, parse
 from svmini.leakage import read_jsonl
+from svmini.library import names_an_axiom
 from svmini.proofbench import FREEZE_SHA256, sha256
 
 BENCHMARKS = REPO_ROOT / "benchmarks"
@@ -97,9 +98,9 @@ class FrozenFilesTest(unittest.TestCase):
 
     def test_axioms_are_told_from_statements(self):
         for text in ("from Prim.Axiom use lem", "from Prim.Axiom use Lem,\n  ac", "pub axiom a : ⊥", "x = Prim.Axiom.lem", "use Prim.Axiom"):
-            self.assertTrue(freeze_benchmarks.names_an_axiom(text), text)
+            self.assertTrue(names_an_axiom(text), text)
         for text in ("from Prim.Axiom use Lem, PropResizing", "axiomatic : ℕ", "from std.Nat use lem"):
-            self.assertFalse(freeze_benchmarks.names_an_axiom(text), text)
+            self.assertFalse(names_an_axiom(text), text)
 
 
 @needs_sources

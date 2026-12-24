@@ -7,6 +7,9 @@ conversation is rendered once and labels come from character offsets in that sin
 
 A conversation is only usable if every supervised span decodes back to the exact answer plus
 `<|im_end|>`. Anything else raises: a silently shifted label is worse than a missing example.
+
+An assistant message with `"supervise": false` is context without labels. The refused first attempt of an
+error-and-repair conversation is one: the model must read it, and must not learn to write it.
 """
 from __future__ import annotations
 
@@ -56,6 +59,7 @@ class AssistantTurn:
     message_index: int
     prompt: str  # masked text from <|im_start|> up to the first supervised character
     target: str  # supervised text, including the closing <|im_end|>
+    supervised: bool = True  # False if the message says `"supervise": false`
 
 
 def _text(content: Any) -> str:
@@ -171,9 +175,9 @@ def expected_assistant_turns(messages: Sequence[Mapping[str, Any]], thinking_mod
                 body = f"<think>\n{reasoning}\n</think>\n\n{body}"
             else:
                 prompt += EMPTY_THINK
-        turns.append(AssistantTurn(index, prompt, body + IM_END))
-    if not turns:
-        raise MaskingError("conversation has no assistant turn")
+        turns.append(AssistantTurn(index, prompt, body + IM_END, message.get("supervise", True) is not False))
+    if not any(turn.supervised for turn in turns):
+        raise MaskingError("conversation has no supervised assistant turn")
     return turns
 
 
@@ -244,7 +248,9 @@ def tokenize_conversation(
     labels = [IGNORE_INDEX] * len(input_ids)
     starts = [start for start, _ in offsets]
     token_spans = []
-    for char_start, char_end in char_spans:
+    for turn, (char_start, char_end) in zip(turns, char_spans):
+        if not turn.supervised:
+            continue
         first, last = bisect_left(starts, char_start), bisect_left(starts, char_end)
         if (first and offsets[first - 1][1] > char_start) or offsets[last - 1][1] > char_end:
             raise MaskingError("a token crosses the boundary of a supervised span")
@@ -290,7 +296,7 @@ def verify_conversation_mask(
     def decode(ids: Sequence[int]) -> str:
         return tokenizer.decode(list(ids), skip_special_tokens=False, clean_up_tokenization_spaces=False)
 
-    turns = expected_assistant_turns(messages, thinking_mode)
+    turns = [turn for turn in expected_assistant_turns(messages, thinking_mode) if turn.supervised]
     spans = supervised_spans(labels)
     errors = []
     if len(labels) != len(input_ids):

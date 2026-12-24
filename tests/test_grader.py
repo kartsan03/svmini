@@ -12,7 +12,7 @@ from support import load_bench, needs_sources, sources
 
 from svmini.antt_checker import (
     BENCH_PROJECT, AnttChecker, AnttProject, CheckerUnavailable, HoleTask, ProofBenchSession, ProofBenchTrack,
-    ProtocolViolation, Status, classify, lint_term, parse_goals, statement_is_unchanged, term_of,
+    ProtocolViolation, Status, classify, goal_blocks, lint_term, parse_goals, statement_is_unchanged, term_of,
     unwrap_misused_first_of, valid_block_term, valid_proofbench_term,
 )
 from svmini.proofbench import FreezeError, ProofBench, ProofBenchTask, sha256
@@ -91,6 +91,9 @@ class ClassifyTest(unittest.TestCase):
         goals = parse_goals(text)
         self.assertEqual([(goal.line, goal.column, goal.hole, goal.declaration) for goal in goals], [(19, 49, "?", "unit"), (20, 3, "?two", "b")])
         self.assertEqual(goals[0].text, "    A : Type ℓ\n    u : A\n  ⊢ u ⊓ a ≡ a")
+        blocks = goal_blocks(text)
+        self.assertEqual(tuple(goal for goal, _ in blocks), goals)
+        self.assertEqual("\n".join(block for _, block in blocks) + "\n" + GOOD, text)
 
 
 class TermTest(unittest.TestCase):
