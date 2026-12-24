@@ -23,6 +23,25 @@ HAVE_TRANSFORMERS = importlib.util.find_spec("transformers") is not None
 HAVE_TORCH = importlib.util.find_spec("torch") is not None and importlib.util.find_spec("safetensors") is not None
 HAVE_PEFT = importlib.util.find_spec("peft") is not None
 
+SOURCE_VARIABLES = ("SVMINI_RATTLE_DIR", "SVMINI_PROOFBENCH_DIR", "SVMINI_RAT_SDK_DIR")
+needs_sources = unittest.skipUnless(
+    all(os.environ.get(name) for name in SOURCE_VARIABLES), f"set {', '.join(SOURCE_VARIABLES)} to the pinned checkouts"
+)
+
+
+def sources() -> tuple[Path, Path, Path]:
+    """The pinned Rattle, ProofBench and rat-sdk checkouts."""
+    return tuple(Path(os.environ[name]).resolve() for name in SOURCE_VARIABLES)
+
+
+@lru_cache(maxsize=1)
+def load_bench():
+    from svmini.proofbench import load_proofbench
+
+    rattle, proofbench, _ = sources()
+    return load_proofbench(rattle, proofbench)
+
+
 needs_torch = unittest.skipUnless(HAVE_TORCH, "torch and safetensors are not installed")
 
 

@@ -1,0 +1,1370 @@
+{
+  "schema": "svmini.proofbench_strict.v1",
+  "freeze_sha256": "4fc68197447fef2cfda629e8b0e526c7c4d33aa2a124395c001e22f929b81d5d",
+  "rattle_commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "protocol": {
+    "track": "strict_1plus1",
+    "attempts": 2,
+    "checker_runs_before_attempt_1": 0,
+    "prompt_sources": [
+      "Nat.txt",
+      "Int.txt",
+      "Fin.txt",
+      "List.txt",
+      "skills/antt/SKILL.md"
+    ],
+    "feedback": "first 1600 characters of the checker's output, for the tasks that failed attempt 1",
+    "patch": "one new answer for exactly those tasks",
+    "max_term_chars": 800,
+    "checker": {
+      "flags": [
+        "check",
+        "--no-cache",
+        "--no-advice",
+        "-j",
+        "1"
+      ],
+      "antt_project": {
+        "name": "bench",
+        "mounts": {
+          "std": "antt/lib",
+          "native": "antt/lib/native"
+        },
+        "native-extensions": [
+          "nat"
+        ]
+      },
+      "module": "src/Lib.antt",
+      "library": "",
+      "timeout_s": 20.0
+    }
+  },
+  "views": {
+    "Nat.txt": {
+      "sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "chars": 13731,
+      "tasks": 40
+    },
+    "Int.txt": {
+      "sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "chars": 7812,
+      "tasks": 16
+    },
+    "Fin.txt": {
+      "sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "chars": 12100,
+      "tasks": 14
+    },
+    "List.txt": {
+      "sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "chars": 11231,
+      "tasks": 30
+    }
+  },
+  "guide": {
+    "path": "skills/antt/SKILL.md",
+    "sha256": "3cad4a4e3028c15c968f03001f8e7f56872567e6e8745e8a8f4b1080ffe021ee"
+  },
+  "tasks": [
+    {
+      "id": "Nat-88",
+      "module": "Nat",
+      "law": "add_comm",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        90,
+        90
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "63bf043298081259e6eabc7a50241b1e73cdef9b7ffefb1be531ae1bd4d7b655"
+    },
+    {
+      "id": "Nat-93",
+      "module": "Nat",
+      "law": "add_left_comm",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        94,
+        94
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "1ecebd02a40e09a38385c88fb2c09c477f58fd5a253f43fb747e2ec724451f92"
+    },
+    {
+      "id": "Nat-102",
+      "module": "Nat",
+      "law": "suc-mul",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        104,
+        107
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "144830a31257af407436496ddd770fe63b829d151ddcb3f7e59b84937498f24c"
+    },
+    {
+      "id": "Nat-110",
+      "module": "Nat",
+      "law": "mul_comm",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        112,
+        112
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "96faaa6590940959c6306b0a8b66d899a052df95046b529df18c3127967c0d8a"
+    },
+    {
+      "id": "Nat-122",
+      "module": "Nat",
+      "law": "mul-add",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        124,
+        124
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "7b6072f892b71e7ff8584c14084a1e7a1745c40a1322ab876c00984e9c087488"
+    },
+    {
+      "id": "Nat-127",
+      "module": "Nat",
+      "law": "add-mul",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        128,
+        132
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "d0295abbece2a9db12fade9634657136885490596e78639da438b4119a15e4af"
+    },
+    {
+      "id": "Nat-135",
+      "module": "Nat",
+      "law": "mul_assoc",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        137,
+        137
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "acde1ac5a59f55067a3d4bf0762073240fc09aed1e41cf09c2e41729b7680131"
+    },
+    {
+      "id": "Nat-140",
+      "module": "Nat",
+      "law": "two-mul",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        141,
+        141
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "31072648f227f6019b2cc428f5323e975333cfd08574323526052bf7405baa09"
+    },
+    {
+      "id": "Nat-145",
+      "module": "Nat",
+      "law": "mul_left_comm",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        146,
+        146
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "0bdcf30c13450e47a73b22cc955f443fe406eb7ee3eb8246fa51143874fd96fe"
+    },
+    {
+      "id": "Nat-148",
+      "module": "Nat",
+      "law": "mul_right_comm",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        149,
+        150
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "d427f876c4bff6fc1c709be13c73276cff1ccb6c4d5f290a25228f8cb2d77b62"
+    },
+    {
+      "id": "Nat-152",
+      "module": "Nat",
+      "law": "three-mul",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        154,
+        154
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "d61c8011abc81b0a416df9fc3d35261553de0adecc6a1abfe50b50f618ace4f0"
+    },
+    {
+      "id": "Nat-183",
+      "module": "Nat",
+      "law": "ℕ_discrete",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        188,
+        188
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "188aab15344cfc85be19073ebe3a09b340be5c6b9b1dee090f7eea98f352ec3b"
+    },
+    {
+      "id": "Nat-231",
+      "module": "Nat",
+      "law": "suc-le-suc_iff",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        232,
+        232
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "8d0170baec8230ed94040e248e7cf70a6f4aa4c276fe37081ac6cdb87c9d6247"
+    },
+    {
+      "id": "Nat-235",
+      "module": "Nat",
+      "law": "le_prop",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        237,
+        237
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "8144a751c2fb3950e6b73db72ea2b48eb5633e0703608215c3c1df83c1d61ec5"
+    },
+    {
+      "id": "Nat-239",
+      "module": "Nat",
+      "law": "Fin-val_path",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        240,
+        240
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "28f079c88ddf1dfcabac6c11a36c67cd1b6cd8207390b97251b50e0970dfec62"
+    },
+    {
+      "id": "Nat-259",
+      "module": "Nat",
+      "law": "le_of_eq",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        262,
+        262
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "3d229b6c5114acad8fc5cc0db20b085d8006a5614b64826a0c13331ee70a5f74"
+    },
+    {
+      "id": "Nat-341",
+      "module": "Nat",
+      "law": "lt_of_not-le",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        344,
+        345
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "57c3e9f609e40f3d23a8ec3d679864a8be012cb572b0275acb663df7baf0c7f0"
+    },
+    {
+      "id": "Nat-364",
+      "module": "Nat",
+      "law": "le_intro",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        365,
+        365
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "d495a9b021de9b04c9d78aa1365a2bc48e8e36590314f12f90241b5b6e0f232e"
+    },
+    {
+      "id": "Nat-367",
+      "module": "Nat",
+      "law": "le_dest",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        369,
+        369
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "030bf9b8d484fa63dee1246e300ea07e3ad298d64e1f1075bc6a05fef1227d99"
+    },
+    {
+      "id": "Nat-389",
+      "module": "Nat",
+      "law": "add_right_comm",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        390,
+        390
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "38dadf721c2ce64eafae667b9865296394c8873ed731614a60f631a1cd65ad78"
+    },
+    {
+      "id": "Nat-395",
+      "module": "Nat",
+      "law": "add_right_cancel",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        397,
+        397
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "4bbee97c540bb9be11c6418986000f1f56fdcb627cad4b5df0ceefa030466e6b"
+    },
+    {
+      "id": "Nat-399",
+      "module": "Nat",
+      "law": "add_left_cancel",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        400,
+        400
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "99d6d0068d596796a0cadcb148d60b1696b0e50fafd581dc992525be06c818f3"
+    },
+    {
+      "id": "Nat-408",
+      "module": "Nat",
+      "law": "eq_of_mul-eq-mul_left",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        413,
+        414
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "508e3c9a12065837389ae989a67b7ca7121fe839157bc6ffa03a2d4503745a61"
+    },
+    {
+      "id": "Nat-416",
+      "module": "Nat",
+      "law": "eq_of_mul-eq-mul_right",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        417,
+        417
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "6bdce8f8f79033ec1a62edddf9b8acefd951910398b567fd2d007e15fabae3ed"
+    },
+    {
+      "id": "Nat-442",
+      "module": "Nat",
+      "law": "sub-lt_left_of_lt-add",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        445,
+        448
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "7bde37cade9cf2cf032f30eae2690a13a0355a3e364bda922412ebe40272cde2"
+    },
+    {
+      "id": "Nat-451",
+      "module": "Nat",
+      "law": "sub_self",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        453,
+        453
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "700f480751e56c4006efc134e2518cc906a4998f324932aa242bb8ce916c1d39"
+    },
+    {
+      "id": "Nat-460",
+      "module": "Nat",
+      "law": "add-sub_cancel",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        462,
+        462
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "ce339fd1bcf945598126a5232a7e34a021f55e0b7da95226917ae56b0cfebe28"
+    },
+    {
+      "id": "Nat-464",
+      "module": "Nat",
+      "law": "add-sub_cancel_left",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        465,
+        465
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "172d3dd2c11b15c16956cd61b75489d8fe2f5d8159b77431ce1e81cb6388c4e1"
+    },
+    {
+      "id": "Nat-468",
+      "module": "Nat",
+      "law": "sub-eq-zero_of_le",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        470,
+        470
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "58c2f05571675022d64edf41b181aad2a87edf6b4729a066c8e2db05dd4bb927"
+    },
+    {
+      "id": "Nat-472",
+      "module": "Nat",
+      "law": "le_of_sub-eq-zero",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        475,
+        476
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "cfd4fc6590d309209958a9a611dc3f0e837ab56f40d83031572f6fe94585a815"
+    },
+    {
+      "id": "Nat-478",
+      "module": "Nat",
+      "law": "sub-eq-zero_iff_le",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        479,
+        479
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "127d50f774cba72e893aebcfb6c9c5316255b9ae6332ca7d7a0bbd9efc67d85a"
+    },
+    {
+      "id": "Nat-493",
+      "module": "Nat",
+      "law": "add-sub_of_le",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        494,
+        494
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "5aa99ccc37ef7f7f4dccbeede0425efac458c49454b8e904676aa0ca72669434"
+    },
+    {
+      "id": "Nat-503",
+      "module": "Nat",
+      "law": "sub_right_comm",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        504,
+        504
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "28f57c2c86a97520fc33a0f3cae933bd78779b33b51cc53c1297dabb936a00fa"
+    },
+    {
+      "id": "Nat-506",
+      "module": "Nat",
+      "law": "add-sub_assoc",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        508,
+        509
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "2da1306e0ed9b0735511e60fe863fc04d2f0d114c2c8077799daecd915fa6d92"
+    },
+    {
+      "id": "Nat-511",
+      "module": "Nat",
+      "law": "eq-sub_of_add-eq",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        512,
+        512
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "d84bfe595ba6bfa8f0e7b7b7a33056ff0dd097aec964bf4665875c6330bd84a1"
+    },
+    {
+      "id": "Nat-514",
+      "module": "Nat",
+      "law": "sub-pos_iff_lt",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        519,
+        522
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "e06befcdff1b2c383a90e2986296c8c72f8d0fe02982750838eae80c614bf066"
+    },
+    {
+      "id": "Nat-534",
+      "module": "Nat",
+      "law": "pow-add",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        536,
+        536
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "a11b9864f2029af1f569d42c7327bb0c498836fcfa0aecfe6e4701c8cdbfc86c"
+    },
+    {
+      "id": "Nat-539",
+      "module": "Nat",
+      "law": "two-pow-succ",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        540,
+        540
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "1d178538ae20905dc29b2afc792b06a636555d5e27f63bbbae3e41ed60dfcabc"
+    },
+    {
+      "id": "Nat-570",
+      "module": "Nat",
+      "law": "le-add_left",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        572,
+        572
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "e08b52d8e07c63998264575741ff73090726217749bd6b72252d4109daf67127"
+    },
+    {
+      "id": "Nat-574",
+      "module": "Nat",
+      "law": "lt_trans",
+      "path": "antt/lib/src/Nat.antt",
+      "lines": [
+        575,
+        575
+      ],
+      "view": "Nat.txt",
+      "view_sha256": "49fa36d8acd35b394f9f703da5018b0c15d106ea2501b83f0e749e9b984a9eed",
+      "template_sha256": "b31e74217380989a90f34002ae849a8b964043ee7160a9f9eb1ffb9294769969"
+    },
+    {
+      "id": "Int-78",
+      "module": "Int",
+      "law": "suc_ℤ-+ℤ",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        82,
+        83
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "c39b87f450903819ae2ca444ea9de8bdbae7cf597939fba3cfa1e3bcb8c533d5"
+    },
+    {
+      "id": "Int-85",
+      "module": "Int",
+      "law": "pred_ℤ-+ℤ",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        90,
+        90
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "529173ac2b6cf2d1f8f329f382bdb88a7522c5828a7a95b29dd6832bdb307105"
+    },
+    {
+      "id": "Int-93",
+      "module": "Int",
+      "law": "+ℤ_idl",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        97,
+        97
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "1f4cfd14bf16977947dbf2d6da5e9c1ed5945d80cf3ae854471460c8b29a7376"
+    },
+    {
+      "id": "Int-99",
+      "module": "Int",
+      "law": "+ℤ_assoc",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        103,
+        104
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "df18a5dcd5d60ce22b575f58b9548d2b421d0ef588b2929bda7813485354d1ea"
+    },
+    {
+      "id": "Int-106",
+      "module": "Int",
+      "law": "pos_suc+negsuc",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        108,
+        111
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "09e47128f98dacdf99e7ada4d4e618ee8a00af8d229679f91973883215dc6b74"
+    },
+    {
+      "id": "Int-113",
+      "module": "Int",
+      "law": "negsuc+pos_suc",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        115,
+        118
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "9b2022a6b67d141dc19cd3a7655cd23bfdebfbc1607e8acfb796ea9d4afa49c9"
+    },
+    {
+      "id": "Int-130",
+      "module": "Int",
+      "law": "+ℤ_comm",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        134,
+        134
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "9a64e0bac98c377bd2054b76ea83a161ed9c2096657575583ebeffab93c3fc45"
+    },
+    {
+      "id": "Int-180",
+      "module": "Int",
+      "law": "neg_ℤ-+ℤ",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        186,
+        186
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "b26f1270f4ff0b8da91682b150aa48a6e3de1506132a1ea9a081b8936bfb3ee7"
+    },
+    {
+      "id": "Int-189",
+      "module": "Int",
+      "law": "+ℤ-neg_ℤ_cancel",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        190,
+        190
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "d8911349829dbf2e0166e6d20414dcc442298ae163f90230a7c21323037006ff"
+    },
+    {
+      "id": "Int-192",
+      "module": "Int",
+      "law": "-ℤ-+ℤ_cancel",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        193,
+        193
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "4e8017cc15f56f736236a3d24edd409d8a15c05891b789b1d09d8b2717e795f3"
+    },
+    {
+      "id": "Int-226",
+      "module": "Int",
+      "law": "*ℤ-negsuc",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        228,
+        228
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "b7a0fe9c199922775bd118a3cdd291e8868ec243213571bfdc54373fa6f24d91"
+    },
+    {
+      "id": "Int-231",
+      "module": "Int",
+      "law": "pos-*ℤ-pos",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        233,
+        233
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "cf5d684d6ee37c914e17bbc3eb0e92d15c614ccc83eee502ed83a24e04aee4a3"
+    },
+    {
+      "id": "Int-236",
+      "module": "Int",
+      "law": "pos-*ℤ-negsuc",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        237,
+        237
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "18c9bd0ef79d6bff42ecc1e325ba1f46c4815872b1b51ee5e57b00e153cb2a5e"
+    },
+    {
+      "id": "Int-266",
+      "module": "Int",
+      "law": "pred_ℤ-*ℤ",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        267,
+        269
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "1303f2f0fba2df2a71033de8a38a4cf13bde470b4649843a0f9aba52834dc3f9"
+    },
+    {
+      "id": "Int-272",
+      "module": "Int",
+      "law": "*ℤ_comm",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        277,
+        277
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "f86b227684a000d9da9b79d78eb3b573d9b06528b19151f7c3456df0970ac85b"
+    },
+    {
+      "id": "Int-280",
+      "module": "Int",
+      "law": "negsuc-*ℤ-pos",
+      "path": "antt/lib/src/Int.antt",
+      "lines": [
+        281,
+        284
+      ],
+      "view": "Int.txt",
+      "view_sha256": "b63e33ce8cccbedeecee1d66808481c12166f6f631efefe294a3ee44ba6eb2b6",
+      "template_sha256": "3e34bd0cbdbb3b1d37ed470cd3bdfdbe88dd86ce1363595ea866d1323f7f7462"
+    },
+    {
+      "id": "Fin-55",
+      "module": "Fin",
+      "law": "ext_iff",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        56,
+        56
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "87b08d719a9ba5d1d86b02c223f4f7cdbeeb471f8b5f17f9a3bddb90daf31340"
+    },
+    {
+      "id": "Fin-64",
+      "module": "Fin",
+      "law": "val-ne_of_ne",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        65,
+        65
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "3c4d78a04f769550c4fdc6dc1dbc06aa75ef2f3c21d4ec83082d13b5cd8c6384"
+    },
+    {
+      "id": "Fin-167",
+      "module": "Fin",
+      "law": "cast_refl",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        168,
+        168
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "27f506166c393dfcc07e3b61aace101651342f534924ff89351e9dd585aaee6d"
+    },
+    {
+      "id": "Fin-211",
+      "module": "Fin",
+      "law": "split_lt",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        213,
+        213
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "eff6a16238dbfcae22ddca7af170c3d810fbc9057b12801fea47849a1c29724b"
+    },
+    {
+      "id": "Fin-265",
+      "module": "Fin",
+      "law": "last_cases_on",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        272,
+        273
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "93dcc02022108a3e0292304cb6fa57ef6e34ea34472f7521d5454d33ee811c63"
+    },
+    {
+      "id": "Fin-275",
+      "module": "Fin",
+      "law": "last_cases",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        277,
+        277
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "02d888d69b32c84f7bc57395e4188441863733fd866d178c299ecf7fec4454f1"
+    },
+    {
+      "id": "Fin-281",
+      "module": "Fin",
+      "law": "on_eq",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        283,
+        287
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "bc4250660a6c607711011ee7ed43bcf101097136c3d12172ffb15a7aa7c3143a"
+    },
+    {
+      "id": "Fin-289",
+      "module": "Fin",
+      "law": "on_lt",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        291,
+        295
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "2e4618b2ccaf9823f4cb26520163403bb9c742384d3a503a9d7fc2fb1fe4e77e"
+    },
+    {
+      "id": "Fin-297",
+      "module": "Fin",
+      "law": "last_cases-last",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        299,
+        301
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "72e5a980679b4907dcfa3bb0b74026a34562639666fea67359afe15b283397a4"
+    },
+    {
+      "id": "Fin-303",
+      "module": "Fin",
+      "law": "last_cases-cast_succ",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        306,
+        309
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "3111ab72d1b9c3ef8fcfdefec55f92e21f4da7e5486051e94882e3a112428fb0"
+    },
+    {
+      "id": "Fin-343",
+      "module": "Fin",
+      "law": "Fin-one_prop",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        344,
+        344
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "8759a69b1cf4ff22e4b661ef544564762e5f5caf3161cdaf3d68653524415c7e"
+    },
+    {
+      "id": "Fin-349",
+      "module": "Fin",
+      "law": "forall_Fin-one",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        350,
+        350
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "31ee9861143844a160536444b9bd6dedce9baa05712497f314281db3858f82ea"
+    },
+    {
+      "id": "Fin-368",
+      "module": "Fin",
+      "law": "exists_Fin-one",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        369,
+        370
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "65d8b10af895defedfa83a9cb76b45ad862532cc1b68e7607266255a867a1219"
+    },
+    {
+      "id": "Fin-406",
+      "module": "Fin",
+      "law": "of_nat-val-eq_self",
+      "path": "antt/lib/src/Fin.antt",
+      "lines": [
+        408,
+        408
+      ],
+      "view": "Fin.txt",
+      "view_sha256": "ec849d24c1c3b0beb6131a483adeafbed55419cf3bcaaa302c7c5c25aca1c5de",
+      "template_sha256": "4a50881fdf1ddb2d0c8545a528f514c2aeeef3f35e84c272eb409f2e6e2dae9d"
+    },
+    {
+      "id": "List-65",
+      "module": "List",
+      "law": "length-append",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        67,
+        67
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "11194a2b8b5b3e42b202d9cb44444776901d1ce8c65aab2bec0cadfa8c9f3f01"
+    },
+    {
+      "id": "List-69",
+      "module": "List",
+      "law": "length-take",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        72,
+        72
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "d8197eef1b19c66530db028c419a99dc5bde5de6a0ec20baa0f84e01135c070f"
+    },
+    {
+      "id": "List-74",
+      "module": "List",
+      "law": "length-take_of_le",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        75,
+        75
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "3a3b5a66445bf30ab7769f5eefd514adf238adcf32a91986edf23ddaf76bb879"
+    },
+    {
+      "id": "List-77",
+      "module": "List",
+      "law": "length-drop",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        80,
+        80
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "a644f6f67680c12876bedadce7537bb1cce3a01bb7de18b4c268b1b5baca7f03"
+    },
+    {
+      "id": "List-92",
+      "module": "List",
+      "law": "length-reverse_aux",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        94,
+        97
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "012edc16432f37f4c944bf2efa3d844c2dc413857bedc35a2f05cb24fc850874"
+    },
+    {
+      "id": "List-99",
+      "module": "List",
+      "law": "length-reverse",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        100,
+        100
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "e9a88e690a7c6e8836b53521e83248698c079ff3f8346d2de3e5f3d05c87762f"
+    },
+    {
+      "id": "List-117",
+      "module": "List",
+      "law": "take_of_length-le",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        120,
+        121
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "d3cd0ffd5d1987b5d8a78bc2c9396b0b30bc9047feeb99b767addf3c84f6898c"
+    },
+    {
+      "id": "List-123",
+      "module": "List",
+      "law": "drop_of_length-le",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        126,
+        126
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "f61ebb2bdc73e95ee23b045f5ed2911600f1934484b975645871d108011642db"
+    },
+    {
+      "id": "List-134",
+      "module": "List",
+      "law": "take-take",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        138,
+        139
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "392cf441f15f2d6ff311ea69da7330f07caa24a7b1431a4978189ca2330c8c0e"
+    },
+    {
+      "id": "List-141",
+      "module": "List",
+      "law": "drop-drop",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        144,
+        144
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "f2a7a8bd0d0f7262b73a19b6224ddaaff4e3d4741c5a0ce05bd1967998db6b5d"
+    },
+    {
+      "id": "List-146",
+      "module": "List",
+      "law": "take-add",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        149,
+        150
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "4cb4130b407bbda7824006534975c2a6e158ea93a9eda4a8ef670515cebfa671"
+    },
+    {
+      "id": "List-152",
+      "module": "List",
+      "law": "drop-take",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        156,
+        157
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "093d59288c4f4fadff5a65c77779e97c61ac21b04d73d586920f56e59730b40e"
+    },
+    {
+      "id": "List-159",
+      "module": "List",
+      "law": "take-append",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        163,
+        165
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "9edeeee6a94bea0846e81517bb093e3fcf8310187a838b449d5aedbfa96b6dc0"
+    },
+    {
+      "id": "List-167",
+      "module": "List",
+      "law": "drop-append",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        171,
+        172
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "a29f6289d1e8e3e184708a647408d90daa847c1aea6bf06f96adffe062a9494b"
+    },
+    {
+      "id": "List-174",
+      "module": "List",
+      "law": "take-append_of_le",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        177,
+        178
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "919b8a91e24e55955a450152e3403ce7b7337fda4a9c00912dd94487055f913d"
+    },
+    {
+      "id": "List-180",
+      "module": "List",
+      "law": "drop-append_of_le",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        183,
+        183
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "c2a51a523ca0feb25e489770c63988fe27119fe9c3a0ae048942f3295baa98b5"
+    },
+    {
+      "id": "List-194",
+      "module": "List",
+      "law": "take-suc",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        198,
+        198
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "443d4f0b2b6352a0c59c9c72b392dcceffc36733ce3439feaa2e4014fc5e0d0e"
+    },
+    {
+      "id": "List-200",
+      "module": "List",
+      "law": "drop-eq-get_or-cons",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        204,
+        204
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "428e534a7143c78518e4125b4f820ecbdba9f827f83ca25215a620cdd2c181e2"
+    },
+    {
+      "id": "List-219",
+      "module": "List",
+      "law": "get_elem?-eq-get_or",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        223,
+        223
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "c11e620835315c7c5615c2b15d090a368a8cfcd8b32eea6a03f3bd9513eb5e01"
+    },
+    {
+      "id": "List-225",
+      "module": "List",
+      "law": "get_elem?-eq-none",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        228,
+        228
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "0d44a88d9fdba15ac137b67af4b9bfa9cc5ced8224af11d64fceb5526acf9839"
+    },
+    {
+      "id": "List-230",
+      "module": "List",
+      "law": "get_or-append",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        234,
+        234
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "acd279f2fa2359706141383784315c29f29b0052dc8908736b06030d368e51f5"
+    },
+    {
+      "id": "List-236",
+      "module": "List",
+      "law": "get_or-append_right",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        241,
+        243
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "3c40c467d12926650a448b289315e7b632162f26f70c3474fbf7097c61540b14"
+    },
+    {
+      "id": "List-245",
+      "module": "List",
+      "law": "get_or-take",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        250,
+        250
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "cc5eaad309a2abb6cf4783a9d12b4cd21a23713996553c26ba23e1971043cd3f"
+    },
+    {
+      "id": "List-252",
+      "module": "List",
+      "law": "get_or-drop",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        256,
+        257
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "57843d86ebd9441782f03ed928a24c134d0a6cf97356d61d7b0d6a5c1339a22b"
+    },
+    {
+      "id": "List-259",
+      "module": "List",
+      "law": "get_or-replicate",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        263,
+        263
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "058c43562ce6a47cb0ef0092f29a7d34010f2ba12c349e50df3bcd7c0e92993d"
+    },
+    {
+      "id": "List-265",
+      "module": "List",
+      "law": "get_or-reverse",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        269,
+        271
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "5d98ddf2ff9657f201b79f5b5a72b7644687140fe20aec677e7488d599889b55"
+    },
+    {
+      "id": "List-273",
+      "module": "List",
+      "law": "get_or-mem",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        276,
+        276
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "252690d1d0da5682a7bd1e586469e6777bba4dd600b8f32de9f8e57d5cabe39d"
+    },
+    {
+      "id": "List-278",
+      "module": "List",
+      "law": "get_or_of_mem",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        281,
+        283
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "e18e1ac9e5aa137b0db761c9ee1f5f717db5fce6def56e218ade49e56c9bf405"
+    },
+    {
+      "id": "List-285",
+      "module": "List",
+      "law": "mem_of_mem-take",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        286,
+        286
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "245dd01a093892236f658dab4ab5fef3d5f1fb39b6e8d2077d50af8ae7c4cff6"
+    },
+    {
+      "id": "List-288",
+      "module": "List",
+      "law": "mem_of_mem-drop",
+      "path": "antt/lib/native/src/List.antt",
+      "lines": [
+        289,
+        289
+      ],
+      "view": "List.txt",
+      "view_sha256": "cd65e92782f1af3d80d27b14a7488c05f42a84b4e25a09d3c792849283129ac7",
+      "template_sha256": "25a4e9a46d53be44cefc334018200888c9b262227e7ef4bc27d4df157a5edb04"
+    }
+  ]
+}

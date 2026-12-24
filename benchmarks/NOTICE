@@ -1,0 +1,7 @@
+The files in this folder quote short pieces (statements, and proofs of the dev set) of two Apache-2.0 projects:
+
+- Rattle and AnTT, https://github.com/anthropics/rattle, commit 3237c1496bb7566637d2bacf51c67d8c984d4e56.
+  Files under `antt/third_party/<name>` are ports; the licence of each stands next to them in that repository.
+- rat-sdk, https://github.com/fwmu/rat-sdk, commit 2a9520b242a5d6ae8c1649f2afbef06fd9133084.
+
+`proofbench_strict/manifest.json` holds identifiers and hashes only. The Lean tasks are CC0-1.0, as each row says.

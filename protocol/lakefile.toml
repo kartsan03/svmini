@@ -1,0 +1,6 @@
+name = "svmini"
+version = "0.2.0"
+defaultTargets = ["Impl"]
+
+[[lean_lib]]
+name = "Impl"

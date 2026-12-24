@@ -1,0 +1,78 @@
+{
+  "schema": "svmini.benchmark_manifest.v1",
+  "seed": 20261224,
+  "sources": {
+    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "rat-sdk": "2a9520b242a5d6ae8c1649f2afbef06fd9133084",
+    "proofbench_freeze_sha256": "4fc68197447fef2cfda629e8b0e526c7c4d33aa2a124395c001e22f929b81d5d"
+  },
+  "counts": {
+    "proofbench_strict": 100,
+    "rat_sdk": {
+      "curve": 3,
+      "rules": 1,
+      "checks": 8,
+      "extensions": 3,
+      "walk": 12,
+      "escrow": 2
+    },
+    "rat_sdk_scored": 27,
+    "rat_sdk_standalone_antt": 15,
+    "dev_150": {
+      "antt": 75,
+      "rattle": 75,
+      "by_group": {
+        "third_party/cubical": 17,
+        "third_party/lean4": 10,
+        "third_party/mathlib": 9,
+        "third_party/iris-lean": 10,
+        "third_party/redtt": 3,
+        "third_party/other": 4,
+        "lib/native": 8,
+        "lib/reals": 7,
+        "lib/solver": 5,
+        "lib/std": 2,
+        "library/core/proofs": 25,
+        "library/std": 20,
+        "tests/programs": 18,
+        "examples": 12
+      },
+      "rattle_styles": {
+        "invariants": 10,
+        "record": 17,
+        "omega only": 17,
+        "antt alone": 15,
+        "induction": 5,
+        "grind_qf": 13,
+        "rattle goal": 24,
+        "rw": 10,
+        "known.args": 13,
+        "elim": 3,
+        "record field": 2,
+        "simp": 1
+      },
+      "checked_by_antt_alone": 90,
+      "need_a_rattle_build": 60
+    },
+    "lean_50": 50
+  },
+  "leakage": {
+    "dev_150_vs_proofbench_and_rat_sdk": 0
+  },
+  "files": {
+    "NOTICE": "6755bab564bb3796f7573c1f7dfd53275d3c4b584b440c3f1af8aa3c1ecd091d",
+    "dev_150.jsonl": "296eb934ba9fc967b097f0e025dc20ee12e5d901419ff7909a0bd9ccfddd5426",
+    "lean_50.jsonl": "c4b1a101344b144b4a6221c88fcca26aab9c436f9decefafa3fab3db93667243",
+    "proofbench_strict/manifest.json": "2439058006b7e575c5f9e0d3a17a303a8285367e49df62634e6068f871dcc89f",
+    "rat_sdk_tasks.jsonl": "655ab39ea7087b043b7d2976c1d7fc4889ae77805f4fb0093cd8bdfc087d674f"
+  },
+  "protocol_files": {
+    "Impl.lean": "d4383cd32bcd112d67a89dcba03e6c5e5f4b913c29fd1ef956e8debb1108ca16",
+    "Impl/Lifecycle.lean": "0af6672b3c7ee7d8d1f28b242dd8c4b43d07e56898c357aac2e3b7aad2c63465",
+    "Impl/Math.lean": "3baeec407a592cb29edb14986cea70d8d11459cc6bb1d982bc9864e6ee14dd22",
+    "Impl/Settlement.lean": "5a3e64448d0a8ef76b78bd5f03bc2b1f717ae874600e88683447277d20325ca7",
+    "Impl/Types.lean": "9bb1c6ba8beb96957448cf1eb030ef0b242eac16751bef456c040a4405f94252",
+    "lakefile.toml": "8d2a389851dae0b9874b8952a7ef8870d53d4ebc30b7ce892b0a5f1b98f2e18a",
+    "lean-toolchain": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a"
+  }
+}
