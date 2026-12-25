@@ -437,8 +437,8 @@ class Job:
         self.save_best()
 
     def s1b(self) -> None:
-        if self.settings["stage"] == "post_s2" and not self.dry and self.end - time.time() < 25 * 60:
-            print("skipping s1b: less than 25 minutes left", flush=True)
+        if self.settings["stage"] == "post_s2" and not self.dry and self.end - time.time() < 18 * 60:
+            print("skipping s1b: less than 18 minutes left", flush=True)
             return
         folder = self.train("s1b", "configs/s1b_v1_mask_fix.json", "train_s1b.jsonl", {"s1b_mask_fix": "adapter"})
         self.s1b_trained = folder / "adapter"
@@ -468,7 +468,7 @@ class Job:
             self.start_from_upload()
         if self.best is None:
             raise StepFailed("S3 has no adapter to start from")
-        reserve = (ROUND_MINUTES + 35) * 60 if self.settings["stage"] == "post_s2" else ROUND_MINUTES * 60
+        reserve = (ROUND_MINUTES + 20) * 60 if self.settings["stage"] == "post_s2" else ROUND_MINUTES * 60
         for _ in range(self.settings["rounds"]):
             if not self.dry and self.end - time.time() < reserve:
                 if self.settings["stage"] == "post_s2":
@@ -555,7 +555,7 @@ class Job:
             return
         pairs = self.work / "all_dpo_pairs.jsonl"
         if not self.dry:
-            if self.end - time.time() < 45 * 60:
+            if self.end - time.time() < 32 * 60:
                 print("skipping post_s2 DPO to reserve time for eval_final", flush=True)
                 return
             seen: set[str] = set()
@@ -614,7 +614,7 @@ class Job:
     def eval_s1b(self) -> None:
         """The tool tasks with the fixed mask and with the buggy one, both from FP16 weights, so that only the training differs."""
         if self.settings["stage"] == "post_s2" and not self.dry:
-            if self.end - time.time() < 15 * 60 or not getattr(self, "s1b_trained", None):
+            if self.end - time.time() < 8 * 60 or not getattr(self, "s1b_trained", None):
                 print("skipping eval_s1b: insufficient time or s1b not trained", flush=True)
                 return
 
