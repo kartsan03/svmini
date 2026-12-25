@@ -1,34 +1,34 @@
 """Choose the declarations above a hole that a proof of its goal is most likely to need.
 
-`svmini.extractor` drops what stands farthest from the hole when a file is too long for the prompt. The lemma that closes
-a goal is often far away, so here relevance decides: BM25 over the symbols of each signature and the words of its name,
+A long file has more signatures above a hole than a prompt has room for, and the lemma that closes a goal is often far
+away. So relevance decides, and not distance alone: BM25 over the symbols of each signature and the words of its name,
 together with how much of a lemma's conclusion the goal mentions at all. A name that the target or the goal uses comes
-before everything else.
+before everything else. The extractor fills its budget in the order of `most_needed`, and `for_error` finds what a refused
+answer was missing.
 
-* Only the text above the hole is read. The cut comes before the parser, as in the extractor.
+* Only the text above the hole is read. The cut comes before the parser, as in the extractor. Of a declaration with a hole
+  of its own only the signature counts.
 * The same input gives the same order on every machine: no hashing, no clock, no randomness.
-* `focused_context` keeps the prompt in the format of the extractor, with the chosen signatures in the order of the file.
-  `rank` and `select` give them best first.
 """
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 import math
 import re
 
 from svmini.extractor import (
-    CLOSERS, OPENERS, Declaration, ExtractedContext, ExtractorOptions, cut_at_hole, estimate_tokens, extract_context,
-    find_top, has_hole, parse, states_a_fact, tokenize,
+    CLOSERS, OPENERS, AnttFile, Declaration, ExtractedContext, ExtractorOptions, cut_at_hole, estimate_tokens,
+    extract_context, find_top, has_hole, parse, states_a_fact, tokenize,
 )
 
 HOLE_MARK = "?here"  # stands for the hole while the text above it is read, whatever other holes there are
-UNLIMITED = 10**9
 BM25_K1, BM25_B = 1.2, 0.4  # signatures are short, so their length says little
 NEAR_WEIGHT, NEAR_ITEMS = 1.0, 15  # helpers of the target tend to stand right above it
 USE_WEIGHT = 0.3
+ERROR_WEIGHT = 3.0  # of a word in the checker's error, as much as one of the statement itself
 
 _NOISE = {*OPENERS, *CLOSERS, *".;,@\"«»", ":", "=", "→", "λ", "|", "↦", "×", "Type", "let", "in", "_", "ℓ", "𝓁"}
 _RELATIONS = {"≡", "≢", "≤", "<", "≥", ">", "↔", "∈", "∉", "⊆", "≃", "∣"}
@@ -119,6 +119,21 @@ class GoalView:
         return cls(tuple(names), "\n".join(types), " ".join(statement).strip())
 
 
+def error_symbols(error: str) -> list[str]:
+    """The names and operators that the checker's error quotes, without those of its warnings and of its advice on imports."""
+    found = []
+    for line in error.split("\n"):
+        if ": warning: " not in line:
+            for span in re.findall(r"`([^`]+)(?:`|$)", line.partition(" is not in scope")[0]):
+                found += symbols(span)
+    return list(dict.fromkeys(found))
+
+
+def _stripped(text: str) -> str:
+    """Lines without their indentation, so that a signature is found in a prompt wherever it stands there."""
+    return "\n" + "\n".join(line.strip() for line in text.split("\n")) + "\n"
+
+
 # ---- the ranker
 
 
@@ -140,9 +155,9 @@ class RankedLemma:
 class LemmaRanker:
     """The declarations above one hole. `prefix` is the text above it, and nothing else is ever read."""
 
-    def __init__(self, prefix: str) -> None:
-        self.prefix = prefix
-        self.file = parse(prefix + "?")
+    def __init__(self, prefix: str, file: AnttFile | None = None) -> None:
+        """`file` is `parse(prefix + "?")`, if the caller has it already."""
+        self.file = parse(prefix + "?") if file is None else file
         last = len(self.file.lines)
         path = [item for item in self.file.walk() if item.start < last <= item.end]
         self.target = path[-1] if path and path[-1].kind == "definition" else None
@@ -186,34 +201,51 @@ class LemmaRanker:
     @cached_property
     def _uses(self) -> list[float]:
         """How often the finished proofs above name each declaration, on a scale from 0 to 1."""
-        bodies = Counter(
-            token.text for item in self.items if item.kind == "definition" for token in tokenize(self.file.body(item))
-        )
+        proofs = (self.file.body(item) for item in self.items if item.kind == "definition")
+        bodies = Counter(token.text for proof in proofs if not has_hole(proof) for token in tokenize(proof))
         counts = [math.log1p(bodies[lemma.name]) for lemma in self.lemmas]
         top = max(counts, default=0.0) or 1.0
         return [count / top for count in counts]
 
-    def _query(self, target: str, goal: str) -> tuple[Counter[str], set[str], set[str]]:
+    @cached_property
+    def _beside(self) -> str:
+        """What the prompt shows of the target beside its signature: parameters of the blocks around it, and its clauses."""
+        if self.target is None:
+            return ""
+        return "\n".join([*(parent.parameters for parent in self.target.ancestors()), self.file.body(self.target)])
+
+    def _error_words(self, error: str) -> list[str]:
+        """What an error quotes. Of a name that does not exist, `suc_mul`, the parts count, since a real one may be close."""
+        words = []
+        for word in error_symbols(error):
+            if self.target is None or word != self.target.name.strip("◌"):
+                words += [word] if word in self._rarity else [word, *name_words(word)]
+        return list(dict.fromkeys(words))
+
+    def _query(self, target: str, beside: str, goal: str, error: str) -> tuple[Counter[str], set[str], set[str]]:
         """Weighted words, the words of the statement alone, and every name that is written out."""
         view = GoalView.read(goal)
-        bound = _bound_names([token.text for token in tokenize(target)]) | set(view.names)
-        wide = symbols(target, bound) + symbols(view.hypotheses, bound)
+        bound = _bound_names([token.text for token in tokenize(f"{beside}\n{target}")]) | set(view.names)
+        wide = symbols(target, bound) + symbols(beside, bound) + symbols(view.hypotheses, bound)
         narrow = symbols(view.statement or conclusion(_type_of(target)), bound)
         weights = Counter(dict.fromkeys(wide, 1.0))
         for word in dict.fromkeys(narrow):
             weights[word] += 2.0
+        quoted = [word for word in self._error_words(error) if word not in bound]
+        weights.update(dict.fromkeys(quoted, ERROR_WEIGHT))
         for word in list(weights):
             if word in _SPOKEN:
                 weights[_SPOKEN[word]] += 0.5 * weights[word]
-        return weights, set(narrow), set(wide) | set(narrow)
+        return weights, set(narrow), {*wide, *narrow, *quoted}
 
-    def rank(self, goal: str = "", target: str | None = None) -> list[RankedLemma]:
-        """All declarations, best first. `goal` is the checker's block for the hole, if there is one."""
+    def _order(self, goal: str = "", target: str | None = None, error: str = "") -> list[tuple[int, RankedLemma]]:
+        """All declarations with their places in `lemmas`, best first."""
+        beside = self._beside if target is None else ""
         if target is None:
             target = self.file.signature(self.target) if self.target else ""
         if not self.lemmas:
             return []
-        query, statement, written = self._query(target, goal)
+        query, statement, written = self._query(target, beside, goal, error)
         lengths = [sum(document.values()) for document in self._documents]
         average = sum(lengths) / len(lengths)
         base = []
@@ -237,7 +269,71 @@ class LemmaRanker:
                 score *= 0.25  # no proof can name one
             ranked.append(RankedLemma(lemma, round(score, 9), lemma.name.strip("◌") in written))
         order = sorted(range(len(ranked)), key=lambda i: (not ranked[i].named, -ranked[i].score, -i))
-        return [ranked[i] for i in order]
+        return [(i, ranked[i]) for i in order]
+
+    def rank(self, goal: str = "", target: str | None = None) -> list[RankedLemma]:
+        """All declarations, best first. `goal` is the checker's block for the hole, if there is one."""
+        return [entry for _, entry in self._order(goal, target)]
+
+    def _needed_types(self, texts: Iterable[str]) -> set[int]:
+        """Places of the `data` and `record` types that `texts` name, by a constructor or a field too, and of those behind them."""
+        types = {i: self.lemmas[i].signature for i, item in enumerate(self.items) if item.kind in ("data", "record")}
+        members = {}
+        for i, text in types.items():
+            heads = [line[: found[1]] for line in text.split("\n")[1:] if (found := find_top(line, ":"))]
+            members[i] = {self.lemmas[i].name} | {token.text for head in heads for token in tokenize(head)}
+        needed: set[int] = set()
+        waiting = list(texts)
+        while waiting:
+            words = {token.text for token in tokenize(waiting.pop())}
+            found = {i for i in types if i not in needed and members[i] & words}
+            needed |= found
+            waiting += [types[i] for i in sorted(found)]
+        return needed
+
+    def most_needed(self, goal: str = "") -> list[Declaration]:
+        """The declarations in the order in which a prompt needs them. First come the types and names of the target."""
+        order = self._order(goal)
+        view = GoalView.read(goal)
+        target = self.file.signature(self.target) if self.target else ""
+        needed = self._needed_types([target, self._beside, view.hypotheses, view.statement])
+
+        def worth(i: int, entry: RankedLemma) -> int:
+            return 3 if i in needed else 2 if entry.named else 1 if self.items[i].kind in ("data", "record") else 0
+
+        return [self.items[i] for i, entry in sorted(order, key=lambda pair: -worth(*pair))]
+
+    def for_error(
+        self,
+        error: str,
+        goal: str = "",
+        shown: str = "",
+        *,
+        top_k: int = 8,
+        max_tokens: int = 512,
+        count_tokens: Callable[[str], int] = estimate_tokens,
+    ) -> list[str]:
+        """Signatures that share a telling word with the checker's error and that the prompt `shown` lacks, best first."""
+        # What stands in more than half of the declarations, such as `≡`, says nothing about what is missing.
+        telling = {word for word in self._error_words(error) if self._rarity.get(word, 0.0) >= math.log(2)}
+        telling |= {_SPOKEN[word] for word in telling if word in _SPOKEN}
+        seen = _stripped(shown)
+        around = {id(parent) for parent in self.target.ancestors()} if self.target else set()
+        chosen, left = [], max_tokens
+        for i, entry in self._order(goal, error=error) if telling else ():
+            if len(chosen) == top_k:
+                break
+            item, signature = self.items[i], entry.lemma.signature
+            if item.kind in ("fixity", "other") or not telling & self._documents[i].keys() or _stripped(signature) in seen:
+                continue
+            if item.kind == "definition" and any(id(parent) not in around for parent in item.ancestors()):
+                signature = self.file.closed_signature(item)  # its block, with the parameters, is not to be seen here
+            signature = "\n".join(line[item.indent :] if not line[: item.indent].strip() else line for line in signature.split("\n"))
+            cost = count_tokens(signature + "\n")
+            if cost <= left:
+                chosen.append(signature)
+                left -= cost
+        return chosen
 
     def select(
         self,
@@ -268,64 +364,6 @@ def select_lemmas(text: str, goal: str = "", hole: str | None = None, **limits) 
 # ---- the prompt's context
 
 
-def _emptied_blocks(items: Iterable[Declaration], dropped: set[int]) -> list[Declaration]:
-    """Blocks with nothing left in them. Without its body `mod M where` would read as the header of the whole file."""
-    found = []
-
-    def is_empty(item: Declaration) -> bool:
-        if item.kind not in ("block", "mutual"):
-            return id(item) in dropped
-        empty = all([is_empty(child) for child in item.children])
-        if empty:
-            found.append(item)
-        return empty
-
-    for item in items:
-        is_empty(item)
-    return found
-
-
-def focused_context(
-    prefix: str, goal: str = "", options: ExtractorOptions = ExtractorOptions(), ranker: LemmaRanker | None = None
-) -> ExtractedContext:
-    """`extract_context` for the hole behind `prefix`, but over budget the least relevant signatures go first.
-
-    A file that fits as a whole comes out exactly as the extractor gives it.
-    """
-    count = options.count_tokens or estimate_tokens
-    whole = extract_context(prefix + HOLE_MARK, HOLE_MARK, replace(options, max_tokens=UNLIMITED))
-    if count(whole.render()) <= options.max_tokens:
-        return whole
-    ranker = ranker if ranker is not None and ranker.prefix == prefix else LemmaRanker(prefix)
-    order = ranker.rank(goal)
-    places = {id(lemma): item for lemma, item in zip(ranker.lemmas, ranker.items)}
-    examples = replace(options, max_tokens=UNLIMITED, max_examples=options.min_examples)
-
-    def context(kept: Sequence[RankedLemma]) -> ExtractedContext:
-        shown = {id(places[id(entry.lemma)]) for entry in kept}
-        dropped = [item for item in ranker.items if id(item) not in shown]
-        lines = list(ranker.file.lines)
-        for item in [*dropped, *_emptied_blocks(ranker.file.items, {id(item) for item in dropped})]:
-            lines[item.start : item.end] = [""] * (item.end - item.start)
-        text = "\n".join(lines).removesuffix("?") + HOLE_MARK
-        found = extract_context(text, HOLE_MARK, examples)
-        return replace(found, examples=near, omitted=len(dropped))
-
-    near = whole.examples[-options.min_examples :] if options.min_examples else ()
-    while True:
-        left = options.max_tokens - count(context(()).render())
-        if left > 0 or not near:
-            break
-        near = near[1:]
-    kept: list[RankedLemma] = []
-    for entry in order:
-        cost = count(entry.lemma.signature + "\n")
-        if cost <= left:
-            kept.append(entry)
-            left -= cost
-    found = context(kept)
-    while kept and (excess := count(found.render()) - options.max_tokens) > 0:  # headers of blocks were not counted
-        while kept and excess > 0:
-            excess -= count(kept.pop().lemma.signature + "\n")
-        found = context(kept)
-    return found
+def focused_context(prefix: str, goal: str = "", options: ExtractorOptions = ExtractorOptions()) -> ExtractedContext:
+    """`extract_context` for the hole behind `prefix`, whatever other holes stand above it."""
+    return extract_context(prefix + HOLE_MARK, HOLE_MARK, options, goal)

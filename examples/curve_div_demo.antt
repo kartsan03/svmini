@@ -1,0 +1,24 @@
+-- The division at the heart of a bonding curve, with its two proofs left open for `svmini prove`.
+--
+-- An on-chain program computes a * b / d without 128-bit numbers. It splits b into three limbs of 13 bits and divides three times,
+-- each time with the remainder of the step before. `long_division` says that the three steps are one division, and `is_quotient`
+-- that what comes out is the quotient.
+--
+-- Both statements are from rat-sdk, proofs/curve/proofs/Lib.antt, and unchanged. Their proofs are replaced by `?`, the imports are
+-- cut to what they need, and the comments are new.
+--   Source:  https://github.com/fwmu/rat-sdk, commit 2a9520b242a5d6ae8c1649f2afbef06fd9133084
+--   License: Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌
+from native.Nat use div-eq_of_lt-le
+from std.Path use ◌≡◌
+
+long_division : (a h m l d q₁ r₁ q₂ r₂ q₃ r₃ : ℕ)
+    → q₁ * d + r₁ ≡ a * h
+    → q₂ * d + r₂ ≡ r₁ * 2 ^ 13 + a * m
+    → q₃ * d + r₃ ≡ r₂ * 2 ^ 13 + a * l
+    → (q₁ * 2 ^ 26 + q₂ * 2 ^ 13 + q₃) * d + r₃ ≡ a * (h * 2 ^ 26 + m * 2 ^ 13 + l)
+long_division a h m l d q₁ r₁ q₂ r₂ q₃ r₃ one two three = ?
+
+is_quotient : (x d q r : ℕ) → q * d + r ≡ x → r < d → x / d ≡ q
+is_quotient x d q r is under = ?

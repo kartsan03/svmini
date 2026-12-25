@@ -8,7 +8,7 @@ The parser goes by layout and tokens alone and never runs a checker. Two propert
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import accumulate
@@ -332,6 +332,7 @@ class ExtractorOptions:
     max_example_lines: int = 14
     max_abbrev_lines: int = 2  # clauses of an `abbrev` that are short enough to show
     count_tokens: Callable[[str], int] | None = None
+    rank_lemmas: bool = True  # over budget keep the signatures that fit the target best, and not the nearest ones
 
 
 @dataclass(frozen=True)
@@ -360,6 +361,16 @@ class ExtractedContext:
 def estimate_tokens(text: str) -> int:
     """Upper estimate without a tokenizer: AnTT text gives 1.8 to 2.6 characters per Qwen3.5 token."""
     return int(len(text) / 1.8) + 1
+
+
+def _price(text: str) -> int:
+    """`estimate_tokens`, but higher for text full of symbols and short names, which ranking tends to pick.
+
+    Fitted on library files with the Qwen3.5 tokenizer, plus a fifth: there the true count was at most 0.92 of this.
+    """
+    words, marks = len(re.findall(r"[A-Za-z]+", text)), len(re.findall(r"[!-@\[-`{-~]", text))
+    symbols = len(text) - sum(map(str.isascii, text))
+    return max(estimate_tokens(text), int(1.5 * words + 0.7 * marks + 2.7 * symbols) + 1)
 
 
 def _shown(file: AnttFile, item: Declaration, options: ExtractorOptions) -> str:
@@ -392,9 +403,12 @@ def _unclosed(text: str) -> str:
 
 
 def extract_context(
-    text: str, hole: str | None = None, options: ExtractorOptions = ExtractorOptions()
+    text: str, hole: str | None = None, options: ExtractorOptions = ExtractorOptions(), goal: str = ""
 ) -> ExtractedContext:
-    """Compress the part of `text` above one hole. `hole` names it if there are several."""
+    """Compress the part of `text` above one hole. `hole` names it if there are several.
+
+    `goal` is the checker's block for the hole, if the caller has it. It only helps to choose signatures over budget.
+    """
     cut = cut_at_hole(text, hole)
     file = parse(cut.prefix + "?")
     last_line = len(file.lines)
@@ -462,15 +476,33 @@ def extract_context(
             import_text, declarations(kept), tuple(examples), target_text, target.name, len(listed) - len(kept)
         )
 
-    # Over budget: first fewer examples, then signatures. Types and names that the target mentions go last,
-    # and otherwise what stands farthest above the target goes first.
+    # Over budget: first fewer examples, then signatures. Types and names that the target mentions go last. Of the others the
+    # least relevant goes first, or without `rank_lemmas` the farthest. What is kept stands in the order of the file.
     context = result()
     excess = count(context.render()) - options.max_tokens
     while excess > 0 and len(examples) > options.min_examples:
         examples.pop(0)
         context = result()
         excess = count(context.render()) - options.max_tokens
-    order = sorted(listed, key=lambda item: (item.kind in ("data", "record") or item.name in wanted, item.start))
+    order: list[Declaration] = []
+    if excess > 0 and options.rank_lemmas:
+        from svmini.lemma_ranker import LemmaRanker  # it is built on this module
+
+        best = [item for item in LemmaRanker(cut.prefix, file).most_needed(goal) if id(item) in kept]
+        kept.clear()
+        price = options.count_tokens or _price
+        while (left := options.max_tokens - price(result().render())) <= 0 and examples:
+            examples.pop(0)
+        for item in best:  # one that is too long is passed over
+            cost = price(shown[id(item)] + "\n")
+            if cost <= left:
+                kept.add(id(item))
+                left -= cost
+                order.insert(0, item)
+        context = result()
+        excess = count(context.render()) - options.max_tokens  # the headers of blocks were not counted
+    elif excess > 0:
+        order = sorted(listed, key=lambda item: (item.kind in ("data", "record") or item.name in wanted, item.start))
     while excess > 0 and order:
         freed = 0
         while order and freed < excess:
@@ -566,10 +598,14 @@ def build_strict_messages(context: ExtractedContext, rules: str = ANSWER_RULES) 
     ]
 
 
-def format_strict_repair_message(error_log: str) -> str:
-    """Mode 1, the single retry: the first 1600 characters of the checker's output, as in ProofBench."""
+def format_strict_repair_message(error_log: str, lemmas: Sequence[str] = ()) -> str:
+    """Mode 1, the single retry: the first 1600 characters of the checker's output, as in ProofBench.
+
+    `lemmas` are signatures from above the hole that the error points at. Only the search of `svmini.prover` gives any.
+    """
     log = error_log[:MAX_FEEDBACK_CHARS]
-    return f"AnTT refused this term:\n\n```\n{log}\n```\n\nCorrect it. The statement stays as it is.\n{ANSWER_RULES}"
+    found = "Relevant lemmas for this error:\n\n```antt\n" + "\n".join(lemmas) + "\n```\n\n" if lemmas else ""
+    return f"AnTT refused this term:\n\n```\n{log}\n```\n\n{found}Correct it. The statement stays as it is.\n{ANSWER_RULES}"
 
 
 def build_strict_repair_messages(first: list[Message], answer: str, error_log: str) -> list[Message]:

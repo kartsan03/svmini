@@ -54,12 +54,12 @@ GGUF_BYTES = 2_874_113_984
 # ---- inputs, made by the code that makes the real ones
 
 
-def scored_run(folder: str, passed: dict[str, int], *, thinking: str = "none", always: tuple[str, ...] = ()) -> dict:
+def scored_run(folder: str, passed: dict[str, int], *, thinking: str = "none", always: tuple[str, ...] = (), **run: object) -> dict:
     """A run of `recompute_scores.py` in which `passed[benchmark]` tasks pass, and two of three of them at the first attempt."""
     entry = {"folder": folder, "title": folder, "benchmarks": {}}
     for name, count in passed.items():
         frozen = load_frozen(name)
-        config = EvalConfig(model="Qwen/Qwen3.5-4B", model_label=folder, thinking_mode=thinking)
+        config = EvalConfig(**{"model": "Qwen/Qwen3.5-4B", "model_label": folder, "thinking_mode": thinking} | run)
         config = config.for_lean() if name == "lean_50" else config
         rows = [row for row in frozen.rows if frozen.scoring(row) != "rattle_build"]
         random.Random(7).shuffle(rows)
@@ -106,6 +106,19 @@ def _scores_text(strict: int, always: tuple[str, ...]) -> str:
         scored_run("v2-Q4_K_M-imatrix", {"dev_150": 44}),
         scored_run("v2-Q4_K_M-deltanet-q6k-imatrix", {"dev_150": 45}),
     ]})
+
+
+EXTRA = "Qwen4-35B-A3B"
+EXTRA_FLAG = ["--extra-baseline", f"{EXTRA}=runs/eval/qwen4_35ba3b"]
+EXTRA_REVISION = "5e" * 20
+EXTRA_SCORES = {"proofbench_strict": 22, "rattlebench_1000": 213, "rat_sdk": 4, "lean_50": 31}
+
+
+def with_extra(strict: int = 38, passed: dict[str, int] = EXTRA_SCORES, folder: str = "qwen4_35ba3b", **run: object) -> dict:
+    """The usual runs, and one of another model."""
+    scores = scores_json(strict)
+    scores["runs"].append(scored_run(folder, passed, **{"model": f"Qwen/{EXTRA}", "revision": EXTRA_REVISION} | run))
+    return scores
 
 
 def search_json(solved: int = 61, backend: str = "llama-server", tasks: int = 100) -> dict:
@@ -414,6 +427,129 @@ class OtherFigureTests(Workspace):
                 self.assertIn("tool tasks, same v1 data" + "; the rerun adds DeltaNet layers" * confounded, words)
 
 
+class ExtraBaselineTests(Workspace):
+    """`--extra-baseline` in the figures."""
+
+    def extra(self, count: int = 1, **options) -> make_charts.Inputs:
+        scores, flags = with_extra(options.get("strict", 38)), list(EXTRA_FLAG)
+        for number in range(1, count):
+            scores["runs"].append(scored_run(f"more_{number}", {name: value + 5 for name, value in EXTRA_SCORES.items()}, model=f"other/{number}"))
+            flags += ["--extra-baseline", f"A rather long name {number}=more_{number}"]
+        return self.inputs(scores=scores, extra=flags, **options)
+
+    def test_the_hero_shows_it_on_the_strict_track_only(self) -> None:
+        for style, colors in make_charts.STYLES.items():
+            canvas = draw("hero_proofbench", self.extra(), style)
+            divider = next(s["points"][0][0] for kind, s in canvas.shapes if kind == "line" and s["points"][0][0] == s["points"][1][0])
+            body = [shape for shape in texts(canvas) if shape["y"] > 200]
+            left, right = ([shape["text"] for shape in body if (shape["x"] < divider) == side] for side in (True, False))
+            self.assertEqual([text for text in left if text.isdigit()], ["7", "4", "35", "22", "38"])
+            self.assertIn(EXTRA, left)
+            self.assertIn("same harness, no-think", left)
+            self.assertNotIn(EXTRA, " ".join(right))
+            self.assertEqual([text for text in right if text.isdigit()], ["61"])
+            bars = [shape for kind, shape in canvas.shapes if kind == "rect"]
+            full = next(shape["w"] for shape in bars if shape["bar"])
+            for color, share in (("v2", 0.38), ("extra1", 0.22)):
+                found = [shape["w"] / full for shape in bars if shape["color"] == colors[color]]
+                self.assertEqual(len(found), 1, color)
+                self.assertAlmostEqual(found[0], share)
+
+    def test_it_never_changes_a_title(self) -> None:
+        for strict in (38, 31):  # the extra baseline closes 22
+            for name in make_charts.FIGURES:
+                titles = [
+                    max(texts(draw(name, inputs)), key=lambda shape: shape["size"] if shape["y"] < 160 else 0)["text"]
+                    for inputs in (self.inputs(strict=strict), self.extra(strict=strict))
+                ]
+                self.assertEqual(titles[0], titles[1])
+                self.assertNotIn(EXTRA, titles[1])
+
+    def test_no_row_of_the_hero_touches_the_next_one(self) -> None:
+        for count in (1, 2, 3):
+            canvas = draw("hero_proofbench", self.extra(count))
+            grid = [shape for kind, shape in canvas.shapes if kind == "rect" and shape["bar"] and shape["color"] == make_charts.LIGHT["grid"]]
+            names = [next(t for t in texts(canvas) if t["x"] == make_charts.MARGIN and 0 < bar["y"] - t["y"] < 30) for bar in grid]
+            self.assertEqual(len(grid), 4 + count)
+            for bar, name, after, below in zip(grid, names, grid[1:], names[1:]):
+                self.assertLess(bar["y"] + bar["h"], below["y"] - 0.75 * below["size"])
+                self.assertLess(name["y"], bar["y"])
+                self.assertLess(below["y"], after["y"])
+            self.assertLess(grid[-1]["y"] + grid[-1]["h"], 830)
+
+    def test_domains_modules_and_lean_show_it(self) -> None:
+        for count in (1, 3):
+            inputs = self.extra(count)
+            domains = draw("s3_trajectory", inputs)
+            self.assertIn("accepted after 1+1 · base 7% → v1 10% → v2 44%", domains.words())
+            self.assertIn(f"{EXTRA} 21%", domains.words())
+            rings = [shape for kind, shape in domains.shapes if kind == "dot" and shape["color"] == make_charts.LIGHT["extra1"]]
+            self.assertEqual(len(rings), 1 + 15)  # the legend, and one for each domain
+            solana = draw("solana_and_lean", inputs)
+            words = [shape["text"] for shape in texts(solana)]
+            self.assertEqual(words.count(EXTRA), 2)  # the legend of the modules, and a row of the Lean tasks
+            self.assertIn("31/50", words)
+            closed = inputs.book.get(EXTRA, "rat_sdk").groups["walk"][1]
+            self.assertIn(str(closed), words)
+            for canvas in (domains, solana):
+                for shape in texts(canvas):
+                    if shape["anchor"] == "start":
+                        self.assertLessEqual(shape["x"] + canvas.measure(shape["text"], shape["size"], shape["bold"]), 1600)
+
+    def test_the_command_line_draws_it(self) -> None:
+        with mock.patch.object(make_charts, "Image", None):
+            code, output = self.run_main(make_charts, [*self.arguments(scores=with_extra()), *EXTRA_FLAG])
+        self.assertEqual(code, 0, output)
+        self.assertNotIn("qwen4_35ba3b", output)  # it is no folder without a role
+        for name in make_charts.FIGURES:
+            self.assertIn(f">{EXTRA}", (self.out / f"{name}.svg").read_text(encoding="utf-8"))
+
+    def test_a_benchmark_that_it_was_not_run_on_is_named(self) -> None:
+        inputs = self.inputs(scores=with_extra(passed={"rattlebench_1000": 213}), extra=EXTRA_FLAG)
+        self.assertEqual([note for note in make_charts.notes_on(inputs) if EXTRA in note], [
+            f"no {name} run of {EXTRA}, so it is not shown there" for name in ("proofbench_strict", "rat_sdk", "lean_50")])
+        self.assertNotIn(EXTRA, draw("hero_proofbench", inputs).words())
+        self.assertIn(EXTRA, draw("s3_trajectory", inputs).words())
+
+    def test_only_a_verified_run_of_another_model_is_taken(self) -> None:
+        def flag(value: str) -> list[str]:
+            return ["--extra-baseline", value]
+
+        repaired = {"repair_turns": 0}
+        for pattern, scores, flags in (
+            ("scores.json has no such folder", scores_json(), EXTRA_FLAG),
+            ("already shown as v1", scores_json(), flag(f"{EXTRA}=v1")),
+            (f"already shown as {EXTRA}", with_extra(), [*EXTRA_FLAG, *flag("Again=qwen4_35ba3b")]),
+            ("no other model", with_extra(model="Qwen/Qwen3.5-4B"), EXTRA_FLAG),  # the default of eval_vllm.py --model
+            ("was run as attempt 1, and not as 1.1", with_extra(passed={"rattlebench_1000": 213}, **repaired), EXTRA_FLAG),
+            ("room for 3", scores_json(), [part for number in range(4) for part in flag(f"M{number}=m{number}")]),
+            ("the label is taken", with_extra(), flag("GPT-5.6 luna=qwen4_35ba3b")),
+            ("the label is taken", with_extra(), flag("V2=qwen4_35ba3b")),
+            ("the label is taken", with_extra(), [*EXTRA_FLAG, *EXTRA_FLAG]),
+            ("write Label=FOLDER", with_extra(), flag("qwen4_35ba3b")),
+            ("write Label=FOLDER", with_extra(), flag("=qwen4_35ba3b")),
+            ("write Label=FOLDER", with_extra(), flag("a | b=qwen4_35ba3b")),
+        ):
+            with self.subTest(pattern=pattern, flags=flags), self.assertRaisesRegex(Refused, pattern):
+                self.inputs(scores=scores, extra=flags)
+        scores = with_extra()
+        scores["problems"] = ["qwen4_35ba3b/rat_sdk: 3 tasks are missing and 0 are unknown"]
+        with self.assertRaisesRegex(Refused, "3 tasks are missing"):
+            self.inputs(scores=scores, extra=EXTRA_FLAG)
+
+    def test_its_name_is_public_and_a_banned_one_is_refused(self) -> None:
+        self.assertEqual(make_charts.public_problems("card", EXTRA), [])
+        self.assertEqual(list(hygiene_check.scan_text("card", EXTRA)), [])
+        for rule in ("legacy project name", "other fine-tune name", "name of a tool"):
+            for module in (make_charts, build_release_card):
+                with self.subTest(rule=rule, module=module.__name__):
+                    flags = ["--extra-baseline", f"{WORDS[rule]} 7B=qwen4_35ba3b"]
+                    code, output = self.run_main(module, [*self.arguments(scores=with_extra()), *flags])
+                    self.assertEqual(code, 2)
+                    self.assertIn(rule, output)
+                    self.assertFalse(self.out.exists())
+
+
 class InputTests(Workspace):
     def refused(self, pattern: str, **options) -> None:
         with self.assertRaisesRegex(Refused, pattern):
@@ -652,10 +788,11 @@ class CardTests(Workspace):
         self.assertRegex(output, pattern)
         self.assertFalse(self.out.exists())
 
-    def posts(self, thread: str) -> list[str]:
-        found = re.findall(r"^## Post \d: [^\n]+\n\n```text\n(.+?)\n```$", thread, re.M | re.S)
-        self.assertEqual(len(found), 4)
-        self.assertEqual(thread.count("```"), 8)
+    def posts(self, thread: str, replies: int = 0) -> list[str]:
+        """The four posts, and the replies behind them."""
+        found = re.findall(r"^## (?:Post \d:|Reply,) [^\n]+\n\n```text\n(.+?)\n```$", thread, re.M | re.S)
+        self.assertEqual(len(found), 4 + replies)
+        self.assertEqual(thread.count("```"), 8 + 2 * replies)
         for post in found:  # plain text that can be pasted as it is
             self.assertNotRegex(post, r"(?m)^\s*(?:>|[-*] |#)|\*\*")
         return found
@@ -684,6 +821,51 @@ class CardTests(Workspace):
                 self.assertEqual("bug" in first, name == "C")
                 self.assertEqual("separate protocol" in first, search is not None)
 
+    def test_an_extra_baseline_stands_in_the_tables_and_in_a_reply(self) -> None:
+        card, thread = self.build(*EXTRA_FLAG, scores=with_extra())
+        first = Rate(sum(number % 3 != 2 for number in range(22)), 100)
+        for row in (
+            f"| {EXTRA} | {first} | 22/100 | `qwen4_35ba3b`, vLLM |", "| RattleBench-1000, after 1+1 | 71/1000 | 96/1000 | 213/1000 | 437/1000 |",
+            "| Lean 50, 4 samples each | 11/50 | 24/50 | 31/50 | 27/50 |", f"| Domain | Qwen3.5-4B Base | SVMini-4B v1 | {EXTRA} | SVMini-4B v2 |",
+            f"| Module | Qwen3.5-4B Base | SVMini-4B v1 | {EXTRA} | SVMini-4B v2 | Not scored |", "**Prompts of the extra baselines.**",
+        ):
+            self.assertIn(row, card)
+        for benchmark in EXTRA_SCORES:
+            self.assertIn(f"| {EXTRA} | `{benchmark}` | `Qwen/{EXTRA}` at `{EXTRA_REVISION}` | vLLM | `v2_strict` | off | n=", card)
+        reply = self.posts(thread, replies=1)[4]
+        for lines in (
+            f"ProofBench, exact 1+1 protocol\n{EXTRA}: 22/100\nSVMini-4B v2: 38/100", f"{EXTRA}: 213/1000\nSVMini-4B v2: 437/1000",
+            f"{EXTRA}: 4/15\nSVMini-4B v2: 9/15", "the prompts were made for my model",
+        ):
+            self.assertIn(lines, reply)
+        self.assertNotIn("61", reply)  # the CPU search is another protocol
+        search = card.split("### ProofBench, track 2")[1].split("\n### ")[0]
+        self.assertNotIn(EXTRA, search)
+
+    def test_an_extra_baseline_never_changes_the_headline(self) -> None:
+        for strict, search in ((38, 61), (31, 61), (21, 30)):
+            for passed in (4, 22, 60):  # also if it closes more than v2
+                with self.subTest(strict=strict, passed=passed):
+                    card, thread = self.build(strict=strict, search=search)
+                    scores = with_extra(strict, EXTRA_SCORES | {"proofbench_strict": passed})
+                    other_card, other_thread = self.build(*EXTRA_FLAG, strict=strict, search=search, scores=scores)
+                    self.assertEqual(card.split("## Results")[0], other_card.split("## Results")[0])
+                    self.assertEqual(self.posts(thread), self.posts(other_thread, replies=1)[:4])
+                    warning = f"{EXTRA} closes {passed}/100 under the strict protocol, and v2 closes {strict}/100. Post 1 does not say so."
+                    self.assertEqual(warning in other_thread.split("## Before posting")[1], passed > strict)
+
+    def test_the_provenance_of_an_extra_baseline_claims_no_more_than_its_run(self) -> None:
+        scores = with_extra(backend="openai", revision=None, thinking="think", think_budget=1024)
+        card, thread = self.build(*EXTRA_FLAG, scores=scores)
+        self.assertIn("22/100 | `qwen4_35ba3b`, model server, `<think>` |", card)
+        self.assertIn(f"`Qwen/{EXTRA}` at no named revision | model server | `v2_strict` | up to 1024 tokens |", card)
+        self.assertIn(f"The runs of {EXTRA} do not all name a revision", thread.split("## Before posting")[1])
+        card, thread = self.build(*EXTRA_FLAG, scores=with_extra())
+        self.assertNotIn("do not all name a revision", thread)
+        card, thread = self.build()
+        self.assertNotIn("extra baseline", card)
+        self.assertNotIn("## Reply", thread)
+
     def test_hashes_and_scores_are_verbatim(self) -> None:
         card, thread = self.build()
         self.assertIn(GGUF_SHA, card)
@@ -703,7 +885,8 @@ class CardTests(Workspace):
 
     def test_every_score_comes_from_the_inputs(self) -> None:
         proofs = self.save("r4.json", {"received_at": "2026-12-27 15:00 UTC", "proofs": {"passed": 5, "total": 12}})
-        card, thread = self.build("--s1b-json", self.mask_fix(), "--r4hu1k-json", proofs)
+        scores = with_extra()
+        card, thread = self.build("--s1b-json", self.mask_fix(), "--r4hu1k-json", proofs, *EXTRA_FLAG, scores=scores)
         known = {(35, 100), (26, 100), (61, 100), (0, 40), (29, 40), (5, 12)}
 
         def collect(value: object) -> None:
@@ -713,7 +896,7 @@ class CardTests(Workspace):
                 for item in value.values():
                     collect(item)
 
-        for run in scores_json()["runs"]:
+        for run in scores["runs"]:
             collect(run["benchmarks"])
         shown = {tuple(map(int, pair)) for text in (card, thread) for pair in re.findall(r"(?<![\w/.])(\d+)/(\d+)(?![\w/.])", text)}
         self.assertGreater(len(shown), 40)

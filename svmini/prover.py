@@ -3,7 +3,8 @@
 For one hole the search asks the checker for the goal, asks the model for terms, and lets the checker decide about each:
 
 * A term without holes that AnTT accepts closes the hole.
-* A term that AnTT refuses goes back to the model with the first 1600 characters of the error.
+* A term that AnTT refuses goes back to the model with the first 1600 characters of the error, and with signatures from
+  above the hole that the error points at and that the prompt had no room for.
 * A term that leaves `?h1`, or `?h1` and `?h2`, open is a split. If AnTT accepts it with its holes, each of them is
   solved in the same way, one level deeper. If one cannot be solved, the search goes on with the next candidate.
 
@@ -55,6 +56,7 @@ TRACE_SCHEMA = "svmini.prove_trace.v1"
 MAX_GOAL_CHARS = 2500  # as in training
 CHARS_PER_TOKEN = 2.2  # a whole prompt has 2.3 to 2.9, so this errs on the safe side
 CONTEXT_SHARES = (1.0, 0.75, 0.5, 0.25, 0.125)  # of `context_tokens`, tried in turn until the prompt fits
+ERROR_LEMMA_SHARE = 0.125  # signatures that a repair adds, as a share of the context's budget
 Json = dict[str, Any]
 
 
@@ -446,7 +448,7 @@ class _Search:
         goal, block = state.goals[name]
         if (goal.text, tokens) not in self.contexts:
             options = ExtractorOptions(max_tokens=tokens)
-            self.contexts[goal.text, tokens] = focused_context(self.task.prefix, goal.text, options, self.ranker)
+            self.contexts[goal.text, tokens] = focused_context(self.task.prefix, goal.text, options)
         context = self.contexts[goal.text, tokens]
         left, _, closers = context.target.rpartition("?")
         opened = replace(context, target=left + state.term + closers, hole=name)
@@ -454,7 +456,8 @@ class _Search:
         if ask.attempt is not None:
             term, error = ask.attempt
             rules = INTERACTIVE_RULES.replace("`?`", f"`{name}`")
-            repair = format_strict_repair_message(error).replace(ANSWER_RULES, rules)
+            lemmas = self.ranker.for_error(error, goal.text, context.render(), max_tokens=int(tokens * ERROR_LEMMA_SHARE))
+            repair = format_strict_repair_message(error, lemmas).replace(ANSWER_RULES, rules)
             messages += [{"role": "assistant", "content": term}, {"role": "user", "content": repair}]
         # Terms of the model stand in the target, in the goal and in the errors. The trace keeps them as they are.
         return [message | {"content": without_control_tokens(message["content"])} for message in messages]

@@ -9,8 +9,8 @@ from support import load_bench, needs_sources, sources
 
 from svmini.extractor import (
     ANTT_GUIDE, BLOCK_RULES, HOLE_NAMES, MAX_FEEDBACK_CHARS, ExtractorOptions, blank_comments, build_interactive_messages,
-    build_strict_messages, build_strict_repair_messages, cut_at_hole, extract_context, format_strict_repair_message,
-    has_hole, parse, states_a_fact,
+    build_strict_messages, build_strict_repair_messages, cut_at_hole, estimate_tokens, extract_context,
+    format_strict_repair_message, has_hole, parse, states_a_fact,
 )
 
 FILE = """\
@@ -170,6 +170,83 @@ class ContextTest(unittest.TestCase):
         self.assertIn("law399 :", context.declarations)
         self.assertNotIn("law0 :", context.declarations)
         self.assertGreaterEqual(len(context.examples), 3)
+
+    # -- which signatures stay over budget
+
+    LAWS = (
+        "data Shape : Type 0 where\n  dot : Shape\n  grow : Shape → Shape\n\n"
+        "suc-mul : (n m : ℕ) → suc n * m ≡ n * m + m\nsuc-mul = refl\n\n"
+        "take-append-drop : {A : Type 0} (n : ℕ) (xs : List A) → take n xs ++ drop n xs ≡ xs\ntake-append-drop = refl\n\n"
+    )
+    TARGETS = {
+        "suc-mul": "goal : (a b c : ℕ) → suc (a + b) * c ≡ (a + b) * c + c\ngoal a b c = ",
+        "take-append-drop": "goal : (k : ℕ) (ys : List ℕ) → take k (rev ys) ++ drop k (rev ys) ≡ rev ys\ngoal k ys = ",
+    }
+
+    @classmethod
+    def long_file(cls, target: str) -> str:
+        """The laws, far more unrelated ones than fit, and the target."""
+        far = "".join(f"blend{i} : (p : Paint{i}) → tint{i} p ⊓ hue{i} p ≡ shade{i} p\nblend{i} = refl\n\n" for i in range(300))
+        return cls.LAWS + far + target
+
+    def test_over_budget_the_lemma_that_fits_the_target_stays(self):
+        for name, target in self.TARGETS.items():
+            with self.subTest(name):
+                text = self.long_file(target) + "?\n"
+                self.assertGreater(len(text), 10_000)
+                ranked, nearest = (
+                    extract_context(text, options=ExtractorOptions(max_tokens=1024, rank_lemmas=ranks)) for ranks in (True, False)
+                )
+                self.assertIn(f"{name} :", ranked.declarations)
+                self.assertNotIn(f"{name} :", nearest.declarations)
+                self.assertEqual(extract_context(text, options=ExtractorOptions(max_tokens=1024)), ranked)  # the default
+                for context in (ranked, nearest):
+                    self.assertLessEqual(estimate_tokens(context.render()), 1024)
+                    self.assertGreater(context.omitted, 100)
+                    self.assertEqual(context.target, target + "?")
+                names = [line.split(" :")[0] for line in ranked.declarations.splitlines() if " : " in line]
+                self.assertGreater(len(names), 5)
+                self.assertEqual(names, sorted(names, key=lambda word: text.index(f"{word} :")))  # in the order of the file
+
+    def test_within_the_budget_nothing_changes(self):
+        short = self.LAWS + self.TARGETS["suc-mul"] + "?"
+        for text, hole in ((FILE, "HOLE_Nat-9"), (short, None), (RECORD, None)):
+            ranked, nearest = (extract_context(text, hole, ExtractorOptions(rank_lemmas=ranks)) for ranks in (True, False))
+            self.assertEqual(ranked.omitted, 0)
+            self.assertEqual(ranked.render().encode(), nearest.render().encode())
+
+    def test_ranking_reads_nothing_at_or_below_the_hole(self):
+        options, above = ExtractorOptions(max_tokens=1024), self.long_file(self.TARGETS["suc-mul"])
+        below = "\n\nleaked : (a b c : ℕ) → suc (a + b) * c ≡ (a + b) * c + c\nleaked = blend7 blend7\n"
+        alone = extract_context(above + "HOLE_1", "HOLE_1", options)
+        self.assertEqual(extract_context(above + "HOLE_1" + below + "last : ℕ\nlast = HOLE_2\n", "HOLE_1", options).render(), alone.render())
+        self.assertGreater(alone.omitted, 0)
+        self.assertNotIn("leaked", alone.render())
+
+    def test_a_masked_proof_does_not_steer_the_ranking(self):
+        def shown(clause: str, last: str) -> str:
+            near = f"near : (n : ℕ) → n ≡ n\nnear 0 = {clause}\nnear (suc n) = {last}\n\n"
+            text = self.long_file(near + self.TARGETS["suc-mul"] + "HOLE_2")
+            return extract_context(text, "HOLE_2", ExtractorOptions(max_tokens=2048)).render()
+
+        uses = "blend7 (blend7 blend7)"
+        self.assertIn("blend7 :", shown(uses, "refl"))  # a finished proof tells which lemmas are of use
+        self.assertNotIn("blend7", shown(uses, "HOLE_1"))
+        self.assertEqual(shown(uses, "HOLE_1"), shown("refl", "HOLE_1"))
+
+    def test_types_behind_the_target_stay(self):
+        # Only a clause above the hole names the type, and only by its constructor.
+        target = "goal : (s : _) → size s ≡ size s\ngoal dot = refl\ngoal (grow s) = ?"
+        context = extract_context(self.long_file(target), options=ExtractorOptions(max_tokens=700))
+        self.assertGreater(context.omitted, 200)
+        self.assertIn("data Shape : Type 0 where\n  dot : Shape\n  grow : Shape → Shape", context.declarations)
+
+    def test_the_checkers_goal_helps_to_choose(self):
+        text = self.long_file("goal : (k : _) → Wanted k\ngoal k = ?")
+        options = ExtractorOptions(max_tokens=700)
+        block = "src/Lib.antt:9:9: goal ? in `goal`\n    k : ℕ\n  ⊢ suc k * k ≡ k * k + k"
+        self.assertNotIn("suc-mul :", extract_context(text, None, options).declarations)
+        self.assertIn("suc-mul :", extract_context(text, None, options, block).declarations)
 
     def test_a_record_field(self):
         context = extract_context(RECORD)

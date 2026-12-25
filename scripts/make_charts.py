@@ -15,6 +15,8 @@ A folder of `scores.json` plays the role that its name says: base, v1, s2, s3_r1
 with `v2_` in front and `_think` or `_nothink` behind if you like. The names of the GGUF files work as well, such as
 `SVMini-4B-v2-Q4_K_M-deltanet-q6k-imatrix` for hybrid. `--run v2=FOLDER` says so for any other name. Quantized files are compared with
 fp16, which is what `merge_lora.py` saves, or with bf16 if only that was scored.
+`--extra-baseline "Qwen4-35B-A3B=runs/eval/qwen4_35ba3b"` shows one more model beside base, v1 and v2, up to three times. Its scores come
+from the entry that `recompute_scores.py` wrote for this folder, and it must have been run under the same protocol.
 `--s1b-json` holds {"buggy_mask": SCORE, "fixed_mask": SCORE}. A SCORE is {"passed": 3, "total": 40} or a list of
 {"id": ..., "passed": true}.
 
@@ -42,7 +44,7 @@ for entry in (REPO_ROOT, REPO_ROOT / "scripts"):
 
 from hygiene_check import scan_text
 
-from svmini.constants import FULL_ATTENTION_PROJECTIONS, MLP_PROJECTIONS
+from svmini.constants import BASE_MODEL_ID, FULL_ATTENTION_PROJECTIONS, MLP_PROJECTIONS
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -180,10 +182,32 @@ def role_of(folder: str) -> str | None:
     return None
 
 
-class ScoreBook:
-    """The runs of a `scores.json`, by the role that each of them plays."""
+# What an extra baseline is shown on, and the protocol that the figures and the card name there.
+COMPARED = {"proofbench_strict": "1+1", "rattlebench_1000": "1+1", "rat_sdk": "1+1", "lean_50": "pass@4"}
+MAX_EXTRAS = 3  # one muted colour each
 
-    def __init__(self, data: Mapping, chosen: Mapping[str, str] = {}) -> None:
+
+def read_extras(items: Iterable[str]) -> dict[str, str]:
+    """Folder names by label, from `Label=FOLDER`. A `scores.json` knows each folder by its name alone."""
+    found: dict[str, str] = {}
+    taken = {name.lower() for name in (*ROLES, *BENCH_LABELS.values(), BASELINE)}
+    for item in items:
+        label, _, folder = (part.strip() for part in item.partition("="))
+        if not re.fullmatch(r"\w[\w .:/()+-]{0,23}", label) or not Path(folder).name:
+            raise Refused(f"--extra-baseline {item!r}: write Label=FOLDER, with at most 24 plain characters in the label")
+        if label.lower() in taken:
+            raise Refused(f"--extra-baseline {item!r}: the label is taken")
+        taken.add(label.lower())
+        found[label] = Path(folder).name
+    if len(found) > MAX_EXTRAS:
+        raise Refused(f"--extra-baseline: {len(found)} are given, and the figures have room for {MAX_EXTRAS}")
+    return found
+
+
+class ScoreBook:
+    """The runs of a `scores.json`, by the role that each of them plays. The role of an extra baseline is its label."""
+
+    def __init__(self, data: Mapping, chosen: Mapping[str, str] = {}, extras: Mapping[str, str] = {}) -> None:
         if data.get("problems"):
             raise Refused("recompute_scores.py found problems: " + "; ".join(data["problems"][:5]))
         results = {
@@ -205,8 +229,35 @@ class ScoreBook:
             role = role_of(folder)
             if role and role not in chosen:
                 self.roles.setdefault(role, []).append(found)
-            elif folder not in chosen.values():
+            elif folder not in (*chosen.values(), *extras.values()):
                 self.unused.append(folder)
+        self.extras = tuple(extras)
+        for label, folder in extras.items():
+            self._add_extra(label, folder, results)
+
+    def _add_extra(self, label: str, folder: str, results: Mapping[str, Mapping[str, Result]]) -> None:
+        where = f"--extra-baseline {label}={folder}"
+        if folder not in results:
+            raise Refused(f"{where}: scores.json has no such folder, only {', '.join(results)}")
+        found = results[folder]
+        for role, runs in self.roles.items():
+            if any(run is found for run in runs):
+                raise Refused(f"{where}: this folder is already shown as {role}")
+        if any(result.run["model"] == BASE_MODEL_ID and not result.run["lora_sha256"] for result in found.values()):
+            raise Refused(f"{where}: this run names {BASE_MODEL_ID}, which `eval_vllm.py` takes if --model is not given, so it is no other model")
+        for name, protocol in COMPARED.items():
+            if name in found and found[name].final_means != protocol:
+                raise Refused(f"{where}: {name} was run as {found[name].final_means}, and not as {protocol} like the others")
+        self.roles[label] = [found]
+
+    @property
+    def compared(self) -> tuple[str, ...]:
+        """The roles that stand side by side on the benchmarks. v2 comes last."""
+        return ("base", "v1", *self.extras, "v2")
+
+    def color(self, role: str) -> str:
+        """The name of a colour in LIGHT and DARK."""
+        return f"extra{self.extras.index(role) + 1}" if role in self.extras else role
 
     def by_mode(self, role: str, benchmark: str) -> dict[str, Result]:
         """Results of a role by thinking mode, `none` or `think`."""
@@ -350,6 +401,8 @@ def add_input_arguments(parser: argparse.ArgumentParser) -> None:
     value = os.environ.get("SVMINI_PROOFBENCH_DIR")
     parser.add_argument("--scores-json", type=Path, required=True, help="written by recompute_scores.py --json-out")
     parser.add_argument("--run", action="append", default=[], metavar="ROLE=FOLDER", help="which folder plays a role; may be repeated")
+    parser.add_argument("--extra-baseline", action="append", default=[], metavar="LABEL=FOLDER",
+                        help=f"one more model of scores.json to compare with; up to {MAX_EXTRAS} times")
     parser.add_argument("--track2-json", type=Path, help="summary written by eval_track2_search.py")
     parser.add_argument("--proofbench-dir", type=Path, default=Path(value) if value else None,
                         help="pinned ProofBench checkout, for the published baseline (default: $SVMINI_PROOFBENCH_DIR)")
@@ -368,10 +421,10 @@ def load_inputs(args: argparse.Namespace) -> Inputs:
     manifest = load(args.freeze_manifest)
     if args.gguf_report and manifest is None:
         raise Refused("--gguf-report needs --freeze-manifest")
-    book = ScoreBook(load(args.scores_json), chosen)
+    book = ScoreBook(load(args.scores_json), chosen, read_extras(args.extra_baseline))
     published = read_published(args.proofbench_dir) if args.proofbench_dir else None
     search = read_search(args.track2_json) if args.track2_json else None
-    strict = [book.strict(role) for role in ("base", "v1", "v2")]
+    strict = [book.strict(role) for role in book.compared]
     rates = [*(result.final for result in strict if result), published and published.final, search and search.solved]
     totals = {rate.total for rate in rates if rate}
     if len(totals) > 1:
@@ -457,10 +510,12 @@ class Fonts:
 LIGHT = {
     "ground": "#FAFAFA", "ink": "#0B1220", "soft": "#475569", "mute": "#64748B", "grid": "#E2E8F0", "base": "#C3CBD8", "v1": "#8D9BB0",
     "baseline": "#475569", "v2": "#2563EB", "search": "#059669", "panel": "#EEF6F2",
+    "extra1": "#56657B", "extra2": "#A8B2C1", "extra3": "#7C8A9E",
 }
 DARK = {
     "ground": "#0F172A", "ink": "#F8FAFC", "soft": "#CBD5E1", "mute": "#94A3B8", "grid": "#1E2B42", "base": "#51617A", "v1": "#74869F",
     "baseline": "#A3B1C6", "v2": "#3B82F6", "search": "#10B981", "panel": "#122B33",
+    "extra1": "#B4C0D0", "extra2": "#64748B", "extra3": "#8E9CB1",
 }
 STYLES = {"light": LIGHT, "dark": DARK}
 OVERSAMPLE = 2  # Pillow does not smooth the edges of shapes
@@ -617,17 +672,29 @@ def hero(inputs: Inputs, colors: Mapping[str, str], fonts: Fonts) -> Canvas | No
     rows = [(BENCH_LABELS[role], before[role], role, "") for role in ("v1", "base") if role in before]
     if luna:
         rows.append((BASELINE, luna.final, "baseline", "published ProofBench result"))
+    for label in inputs.book.extras:
+        if result := inputs.book.strict(label):
+            mode = "no-think" if result.run["thinking_mode"] == "none" else "<think>"
+            rows.append((label, result.final, inputs.book.color(label), f"same harness, {mode}"))
     rows.append((f"{MODEL} v2 (Strict)", v2.final, "v2", ""))
-    pitch, bar_end = 510 / len(rows), right - 150
+    # Up to four rows are equally high. With more of them v2 keeps its size, and the others share what is above it.
+    crowded = len(rows) > 4
+    pitch, bar_end = (510 - 150) / (len(rows) - 1) if crowded else 510 / len(rows), right - 150
     for place, (name, rate, color, note) in enumerate(rows):
         own = color == "v2"
-        y = 318 + pitch * place + (pitch - 125) / 2
-        canvas.text(MARGIN, y + 20, name, 28 if own else 24, bold=own, color="ink" if own else "soft")
+        if own or not crowded:
+            size, under, bar, number, digits = 28 if own else 24, 20, (36, 44), 90 if own else 75, 100 if own else 46
+            y = 318 + 510 - 125 if crowded else 318 + pitch * place + (pitch - 125) / 2
+        else:
+            high = min(44, pitch - 38)
+            digits = min(46, round(high) + 10)
+            size, under, bar, number, y = 20, 16, (24, high), 24 + high / 2 + 0.36 * digits, 318 + pitch * place
+        canvas.text(MARGIN, y + under, name, size, bold=own, color="ink" if own else "soft")
         if note:
-            canvas.text(MARGIN + canvas.measure(name, 24) + 16, y + 20, note, 18, "mute")
-        canvas.rect(MARGIN, y + 36, bar_end - MARGIN, 44, "grid", 6, bar=True)
-        canvas.rect(MARGIN, y + 36, (bar_end - MARGIN) * rate.passed / total, 44, color, 6, bar=True)
-        canvas.text(right, y + (90 if own else 75), str(rate.passed), 100 if own else 46, bold=True, color="ink" if own else "soft", anchor="end")
+            canvas.text(MARGIN + canvas.measure(name, size) + 16, y + under, note, min(18, size - 2), "mute")
+        canvas.rect(MARGIN, y + bar[0], bar_end - MARGIN, bar[1], "grid", 6, bar=True)
+        canvas.rect(MARGIN, y + bar[0], (bar_end - MARGIN) * rate.passed / total, bar[1], color, 6, bar=True)
+        canvas.text(right, y + number, str(rate.passed), digits, bold=True, color="ink" if own else "soft", anchor="end")
     canvas.text(right, 850, f"of {total}", 20, "mute", anchor="end")
     how = "Attempt 1 plus one repair on the same frozen tasks."
     if luna:
@@ -680,11 +747,17 @@ def not_measured(canvas: Canvas, x: float, y: float, width: float) -> None:
     canvas.text(x + width / 2, y + 52, "Not measured yet", 20, "soft", anchor="middle")
 
 
-def legend(canvas: Canvas, x: float, y: float, entries: Iterable[tuple[str, str, bool]]) -> None:
+def legend(canvas: Canvas, x: float, y: float, entries: Iterable[tuple[str, str, bool]], width: float = math.inf) -> float:
+    """Returns the baseline of the last line, as there is a new one where `width` ends."""
+    left = x
     for name, color, hollow in entries:
+        wide = 22 + canvas.measure(name, 18)
+        if x > left and x + wide > left + width:
+            x, y = left, y + 26
         canvas.dot(x + 7, y - 6, 7, color, hollow)
         canvas.text(x + 22, y, name, 18, "soft")
-        x += 22 + canvas.measure(name, 18) + 26
+        x += wide + 26
+    return y
 
 
 def _stages(canvas: Canvas, book: ScoreBook, x: float, y: float, width: float) -> bool:
@@ -725,17 +798,20 @@ def _stages(canvas: Canvas, book: ScoreBook, x: float, y: float, width: float) -
 
 
 def _domains(canvas: Canvas, book: ScoreBook, x: float, y: float, width: float, bottom: float) -> bool:
-    found = {role: result for role in ("base", "v1", "v2") if (result := book.get(role, "rattlebench_1000"))}
-    totals = " → ".join(f"{role} {result.final.percent:.0f}%" for role, result in found.items() if result.final)
+    found = {role: result for role in book.compared if (result := book.get(role, "rattlebench_1000"))}
+    shares = {role: f"{role} {result.final.percent:.0f}%" for role, result in found.items() if result.final}
+    totals = " → ".join(share for role, share in shares.items() if role not in book.extras)
     heading(canvas, x, y, "RattleBench-1000 by domain", f"accepted after 1+1 · {totals}" if totals else "Base, v1 and v2")
     if "v2" not in found:
         not_measured(canvas, x, y + 60, width)
         return False
-    legend(canvas, x, y + 66, [(role, role, False) for role in found])
+    # A hollow dot is a model that was only measured, so its colour is not all that tells it apart.
+    under = legend(canvas, x, y + 66, [
+        (shares.get(role, role) if role in book.extras else role, book.color(role), role in book.extras) for role in found], width)
     rows = sorted(
         ((group, final) for group, (_, final, _) in found["v2"].groups.items() if final), key=lambda row: (-row[1].percent, row[0])
     )
-    left, right, y1 = x + 220, x + width - 64, y + 112
+    left, right, y1 = x + 220, x + width - 64, under + 46
     pitch = (bottom - 34 - y1) / len(rows)
     for tick in range(0, 101, 25):
         level = left + (right - left) * tick / 100
@@ -750,7 +826,7 @@ def _domains(canvas: Canvas, book: ScoreBook, x: float, y: float, width: float, 
         ends = [left + (right - left) * share / 100 for share in shares.values()]
         canvas.line([(min(ends), level), (max(ends), level)], "grid", 3)
         for role, share in shares.items():
-            canvas.dot(left + (right - left) * share / 100, level, 7, role)
+            canvas.dot(left + (right - left) * share / 100, level, 7, book.color(role), hollow=role in book.extras)
         canvas.text(x + width, level + 6, f"{own.percent:.0f}%", 18, bold=True, anchor="end")
     return True
 
@@ -805,20 +881,21 @@ def _bars(canvas: Canvas, x: float, y: float, width: float, rows: Iterable[tuple
 
 
 def _modules(canvas: Canvas, book: ScoreBook, x: float, y: float, width: float, bottom: float) -> bool:
-    found = {role: result for role in ("base", "v1", "v2") if (result := book.get(role, "rat_sdk"))}
+    found = {role: result for role in book.compared if (result := book.get(role, "rat_sdk"))}
     heading(canvas, x, y, "fwmu/rat-sdk: Solana program proofs", "holes closed after 1+1, by module")
     if "v2" not in found:
         not_measured(canvas, x, y + 60, width)
         return False
-    legend(canvas, x, y + 66, [(role, role, False) for role in found])
+    under = legend(canvas, x, y + 66, [(role, book.color(role), False) for role in found], width)
     groups = found["v2"].groups
     order = sorted(groups, key=lambda group: (MODULES.index(group) if group in MODULES else len(MODULES), group))
     scored = [group for group in order if groups[group][1]]
     others = [f"{group} {groups[group][2]}" for group in order if groups[group][2]]
-    pitch = min(150, (bottom - 40 - y - 96) / max(1, len(scored)))
+    pitch = min(150, (bottom - 40 - under - 30) / max(1, len(scored)))
+    step = min(26, (pitch - 14) / len(found))
     left, right = x + 180, x + width - 76
     for place, group in enumerate(scored):
-        level = y + 100 + pitch * place
+        level = under + 34 + pitch * place
         first = group == "curve"
         canvas.text(x, level + 24, group, 26 if first else 21, bold=first)
         if first:
@@ -827,11 +904,11 @@ def _modules(canvas: Canvas, book: ScoreBook, x: float, y: float, width: float, 
             rate = result.groups.get(group, (None, None, 0))[1]
             if rate is None:
                 continue
-            top = level + 26 * row
-            canvas.rect(left, top, right - left, 20, "grid", 4, bar=True)
-            canvas.rect(left, top, (right - left) * rate.passed / rate.total, 20, role, 4, bar=True)
-            own = role == "v2"
-            canvas.text(x + width, top + 17, str(rate), 19 if own else 17, "ink" if own else "soft", bold=own, anchor="end")
+            top, high, own = level + step * row, step * 20 / 26, role == "v2"
+            canvas.rect(left, top, right - left, high, "grid", 4, bar=True)
+            canvas.rect(left, top, (right - left) * rate.passed / rate.total, high, book.color(role), 4, bar=True)
+            size = min(19 if own else 17, round(step * 0.85))
+            canvas.text(x + width, top + high * 0.85, str(rate), size, "ink" if own else "soft", bold=own, anchor="end")
     if others:
         canvas.text(x, bottom, f"Not scored here, because they need a full Rattle build: {', '.join(others)}.", 16, "mute")
     return bool(scored)
@@ -847,11 +924,12 @@ def solana_and_lean(inputs: Inputs, colors: Mapping[str, str], fonts: Fonts) -> 
         title = f"{what}: {rate.passed} of {rate.total} scored holes closed"
     canvas.text(MARGIN, 88, title, 42, bold=True)
     drawn = [_modules(canvas, book, MARGIN, 160, 820, 850)]
-    lean = {role: rate for role in ("base", "v1", "v2") if (rate := book.final(role, "lean_50"))}
+    lean = {role: rate for role in book.compared if (rate := book.final(role, "lean_50"))}
     x, width = 980, 548
     heading(canvas, x, 160, "Lean 4: 50 tasks from the v1 release", "solved in 4 samples each, kept as a regression check")
     if "v2" in lean:
-        _bars(canvas, x, 226, width, [(BENCH_LABELS[role], rate, role) for role, rate in lean.items()], 190)
+        rows = [(BENCH_LABELS.get(role, role), rate, book.color(role)) for role, rate in lean.items()]
+        _bars(canvas, x, 226, width, rows, 190, min(54, 220 / len(rows)))
         drawn.append(True)
     else:
         not_measured(canvas, x, 220, width)
@@ -887,6 +965,9 @@ def notes_on(inputs: Inputs) -> list[str]:
     """What the figures do not show, so that nobody has to find out by looking."""
     found = [f"{folder} plays no known role and is not shown (use --run ROLE={folder})" for folder in inputs.book.unused]
     found += [f"no strict ProofBench run of {role}" for role in ("base", "v1") if inputs.book.strict(role) is None]
+    found += [
+        f"no {name} run of {label}, so it is not shown there" for label in inputs.book.extras for name in COMPARED if not inputs.book.get(label, name)
+    ]
     for value, what in (
         (inputs.published, f"no --proofbench-dir, so {BASELINE} is not shown"), (inputs.search, "no --track2-json, so the CPU search is not shown"),
         (inputs.weights, "no --freeze-manifest, so the file size is not shown"),

@@ -12,6 +12,9 @@ measured is not mentioned. The strict score of ProofBench picks the headline:
 
 The search is a protocol of its own. It never stands in one table or sentence with the strict scores.
 
+Models of `--extra-baseline` stand in the tables of the results, with what their runs depended on, and in a reply behind the planned
+posts. They never change the headline.
+
 `--r4hu1k-json` holds {"received_at": "2026-12-27 15:00 UTC", "proofs": SCORE}, for the proofs that were sent after the freeze.
 Earlier ones are refused. Nothing is written if one of the texts holds what must not be published. Links that are not given stay
 as <placeholders> and are listed in the draft. Exit code 0 means written, 2 means refused.
@@ -32,7 +35,7 @@ for entry in (REPO_ROOT, REPO_ROOT / "scripts"):
         sys.path.insert(0, str(entry))
 
 from make_charts import (
-    BASELINE, BENCH_LABELS, FIGURES, FORMATS, MODEL, MODULES, STAGES, V1_PROJECTIONS, Inputs, Rate, Refused, Result,
+    BASELINE, BENCH_LABELS, COMPARED, FIGURES, FORMATS, MODEL, MODULES, STAGES, V1_PROJECTIONS, Inputs, Rate, Refused, Result,
     add_input_arguments, load_inputs, read_rate, require_public, rerun_trains_more, scenario,
 )
 
@@ -244,6 +247,18 @@ def run_post(release: Release) -> list[str]:
     ]
 
 
+def comparison_reply(release: Release) -> list[str]:
+    """The extra baselines, which no planned post names."""
+    book = release.book
+    titles = {"proofbench_strict": "ProofBench, exact 1+1 protocol", "rattlebench_1000": "RattleBench-1000, 1+1", "rat_sdk": "fwmu/rat-sdk, 1+1"}
+    parts = ["other models on the same frozen tasks, with the same checker"]
+    for name, title in titles.items():
+        if any(release.rate(label, name) for label in book.extras):
+            rates = {BENCH_LABELS.get(role, role): release.rate(role, name) for role in (*book.extras, "v2")}
+            parts.append("\n".join([title, *(f"{label}: {rate}" for label, rate in rates.items() if rate)]))
+    return [*parts, "the prompts were made for my model, so the others may do better with their own. settings and revisions are in the model card"]
+
+
 def before_posting(release: Release) -> list[str]:
     """What the draft cannot know or do by itself."""
     found = [f"Fill in `{link}`." for link in release.links if link.startswith("<")]
@@ -253,6 +268,12 @@ def before_posting(release: Release) -> list[str]:
             f"The strict score of v2 was measured with vLLM (`{run['model_label']}`), and not with the GGUF file. Post 1 names both. "
             "Run ProofBench once with the GGUF file if they are to stand together."
         )
+    for label in release.book.extras:
+        rate = release.rate(label, "proofbench_strict")
+        if rate and rate.passed >= release.new.passed:
+            found.append(f"{label} closes {rate} under the strict protocol, and v2 closes {release.new}. Post 1 does not say so.")
+        if any(result.run["revision"] is None for name in COMPARED if (result := release.book.get(label, name))):
+            found.append(f"The runs of {label} do not all name a revision (`eval_vllm.py --revision`), so nobody can repeat them exactly.")
     if "prove" in getattr(cli, "PLANNED_COMMANDS", {}):
         found.append("`svmini prove` is not connected to the command line yet, so the commands of post 4 do not work.")
     if release.proofs is None:
@@ -270,6 +291,9 @@ def thread(release: Release) -> str:
     for number, (title, write) in enumerate(posts.items(), 1):
         text = "\n\n".join(paragraph for paragraph in write(release) if paragraph)
         parts += [f"## Post {number}: {title} ({len(text)} characters)", f"```text\n{text}\n```"]
+    if release.book.extras:
+        text = "\n\n".join(comparison_reply(release))
+        parts += [f"## Reply, if someone asks for other models ({len(text)} characters)", f"```text\n{text}\n```"]
     parts += ["## Before posting", "\n".join(f"- {item}" for item in before_posting(release))]
     return "\n\n".join(parts) + "\n"
 
@@ -282,9 +306,9 @@ def table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> str:
     return "\n".join("| " + " | ".join("–" if cell is None else str(cell) for cell in line) + " |" for line in lines)
 
 
-def run_name(result: Result) -> str:
+def run_name(result: Result, server: str = "llama-server") -> str:
     think = ", `<think>`" if result.run["thinking_mode"] != "none" else ""
-    return f"`{result.run['model_label']}`, {'vLLM' if result.run['backend'] == 'vllm' else 'llama-server'}{think}"
+    return f"`{result.run['model_label']}`, {'vLLM' if result.run['backend'] == 'vllm' else server}{think}"
 
 
 def summary(release: Release) -> str:
@@ -312,6 +336,8 @@ def strict_section(release: Release) -> str:
     rows = [(BENCH_LABELS[role], result.attempt1, result.final, run_name(result)) for role, result in release.strict.items() if role != "v2"]
     if release.published:
         rows.append((BASELINE, release.published.attempt1, release.published.final, "published ProofBench study"))
+    extras = {label: result for label in release.book.extras if (result := release.book.strict(label))}
+    rows += [(label, result.attempt1, result.final, run_name(result, "model server")) for label, result in extras.items()]
     own = release.strict["v2"]
     rows.append((f"**{BENCH_LABELS['v2']}**", f"**{own.attempt1}**", f"**{own.final}**", run_name(own)))
     parts = [
@@ -342,22 +368,22 @@ def search_section(release: Release) -> str:
 
 def group_table(release: Release, benchmark: str, first: str, order: Sequence[str] = ()) -> str:
     groups = release.book.get("v2", benchmark).groups
-    roles = [role for role in ("base", "v1", "v2") if release.book.get(role, benchmark)]
+    roles = [role for role in release.book.compared if release.book.get(role, benchmark)]
     names = sorted(groups, key=lambda name: (order.index(name) if name in order else len(order), name))
     waiting = any(groups[name][2] for name in names)
     rows = [(name, *(release.rate(role, benchmark, name) for role in roles), *((groups[name][2],) if waiting else ())) for name in names]
-    return table((first, *(BENCH_LABELS[role] for role in roles), *(("Not scored",) if waiting else ())), rows)
+    return table((first, *(BENCH_LABELS.get(role, role) for role in roles), *(("Not scored",) if waiting else ())), rows)
 
 
 def other_sections(release: Release) -> list[str]:
     book, parts = release.book, []
     names = {"rattlebench_1000": "RattleBench-1000, after 1+1", "rat_sdk": "fwmu/rat-sdk, after 1+1", "lean_50": "Lean 50, 4 samples each"}
     rows = [
-        (title, *(release.rate(role, name) for role in ("base", "v1", "v2"))) for name, title in names.items()
-        if any(release.rate(role, name) for role in ("base", "v1", "v2"))
+        (title, *(release.rate(role, name) for role in book.compared)) for name, title in names.items()
+        if any(release.rate(role, name) for role in book.compared)
     ]
     if rows:
-        parts += ["### Other frozen benchmarks", table(("Benchmark", *BENCH_LABELS.values()), rows)]
+        parts += ["### Other frozen benchmarks", table(("Benchmark", *(BENCH_LABELS.get(role, role) for role in book.compared)), rows)]
     if book.get("v2", "rat_sdk"):
         parts += ["### Solana program proofs by module (fwmu/rat-sdk)", group_table(release, "rat_sdk", "Module", MODULES)]
         if book.get("v2", "rat_sdk").unscored:
@@ -376,6 +402,29 @@ def other_sections(release: Release) -> list[str]:
             f"v2 closed {release.proofs.solved.passed} of {release.proofs.solved.total}.",
         ]
     return parts
+
+
+def extras_section(release: Release) -> str:
+    """What the scores of the extra baselines depended on, for each benchmark, as each is a run of its own."""
+    rows = []
+    for label in release.book.extras:
+        for name in COMPARED:
+            if not (result := release.book.get(label, name)):
+                continue
+            run = result.run
+            weights = f"`{run['model']}` at " + (f"`{run['revision']}`" if run["revision"] else "no named revision")
+            adapter = f", adapter `{run['lora_sha256']}`" if run["lora_sha256"] else ""
+            think = "off" if run["thinking_mode"] == "none" else f"up to {run['think_budget']} tokens"
+            rows.append((
+                label, f"`{name}`", weights + adapter, "vLLM" if run["backend"] == "vllm" else "model server", f"`{run['prompt_style']}`", think,
+                f"n={run['n']}, temperature {run['temperature']}, seed {run['seed']}, up to {run['answer_budget']} tokens", f"`{result.folder}`",
+            ))
+    return "\n\n".join([
+        "### Provenance of the extra baselines",
+        "These models were not trained here. `scripts/eval_vllm.py` ran them on the frozen files listed below, and `scripts/recompute_scores.py` "
+        "counted their scores again from the saved records.",
+        table(("Model", "Benchmark", "Weights", "Run with", "Prompt", "Thinking", "Sampling", "Folder"), rows),
+    ])
 
 
 def bug_section(release: Release) -> str:
@@ -491,6 +540,11 @@ def limitations(release: Release) -> str:
         ]
     else:
         items.append("**One run.** The strict scores come from one greedy run. A gap of a few tasks does not rank two models.")
+    if book.extras:
+        items.append(
+            f"**Prompts of the extra baselines.** {listed(book.extras)} got the prompts of this harness, which were made for {MODEL}. Another prompt or "
+            "a larger token budget may give a higher score."
+        )
     if release.search:
         items.append(
             "**Two protocols.** The score of the CPU search is no strict score. The search may ask the checker, and it sees the proofs above a hole, "
@@ -535,6 +589,7 @@ def model_card(release: Release, figures: Sequence[str] = ()) -> str:
         strict_section(release),
         *([search_section(release)] if release.search else []),
         *other_sections(release),
+        *([extras_section(release)] if release.book.extras else []),
         model_section(release),
         bug_section(release),
         frozen_section(release),

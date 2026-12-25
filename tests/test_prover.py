@@ -25,7 +25,7 @@ import eval_track2_search as track2
 from svmini.antt_checker import AnttChecker, AnttProject, HoleReport, HoleTask, Status, valid_block_term
 from svmini.eval_engine import CheckpointMismatch
 from svmini.extractor import ExtractorOptions, estimate_tokens, extract_context
-from svmini.lemma_ranker import LemmaRanker, focused_context, select_lemmas
+from svmini.lemma_ranker import LemmaRanker, error_symbols, focused_context, select_lemmas
 from svmini.masking import CONTROL_TOKENS
 from svmini.proofbench import ProofBench, ProofBenchTask
 from svmini.prover import (
@@ -246,6 +246,33 @@ class RankerTest(unittest.TestCase):
         self.assertEqual(places, sorted(places))  # in the order of the file
 
 
+    def test_what_an_error_is_about(self):
+        error = (
+            "src/Lib.antt:9:9: Scope: in `law`: `suc_mul` is not in scope: add `from std.Path use sym` (module `std.Path` has it)\n"
+            "  expected type `take n xs ◌++◌ ys`, but this has type `?0 ∸ Tr"  # cut in the middle of a name
+        )
+        warning = "\nsrc/Lib.antt:1:1: warning: nothing in this file uses `ap`\nsrc/Lib.antt: 3 declaration(s) admitted"
+        self.assertEqual(error_symbols(error + warning), ["law", "suc_mul", "take", "n", "xs", "++", "ys", "∸", "Tr"])
+        self.assertEqual(error_symbols("status: refused"), [])
+
+    def test_lemmas_for_an_error(self):
+        ranker = LemmaRanker(big_file(50) + target_for("a ≡ b"))
+        signature = CRITICAL["suc-mul"][0]
+        for error in ("`suc_mul` is not in scope", "expected `suc a * b`, but this has type `a`"):  # no such name; its operators
+            self.assertEqual(ranker.for_error(error)[0], signature, error)
+        self.assertNotIn(signature, ranker.for_error("`suc_mul` is not in scope", shown=f"-- In scope\n  {signature}\n"))
+        self.assertEqual(ranker.for_error("in `wanted`: expected `a ≡ b`"), [])  # nothing that tells one lemma from another
+        many = "`Paint`" + "".join(f" `Shade_{i}`" for i in range(50))
+        self.assertEqual(len(ranker.for_error(many)), 8)
+        few = ranker.for_error(many, max_tokens=120)
+        self.assertTrue(0 < len(few) < 8 and sum(estimate_tokens(row + "\n") for row in few) <= 120)
+
+    def test_a_lemma_of_another_block_shows_its_parameters(self):
+        block = "mod M {A : Type 0} (x : A) where\n  zig-zag : (n : ℕ) → zig x n ≡ zag n\n  zig-zag n = refl\n\n"
+        ranker = LemmaRanker(big_file(5) + block + target_for("a ≡ b"))
+        self.assertEqual(ranker.for_error("`zig`"), ["zig-zag  : {A : Type 0} (x : A) → (n : ℕ) → zig x n ≡ zag n"])
+
+
 # ---- terms
 
 
@@ -299,6 +326,50 @@ class SearchTest(unittest.TestCase):
         self.assertIn(refused["error"], conversation[3]["content"])
         self.assertIn("TypeMismatch: `by-lemma m` does not prove", refused["error"])
         self.assertLess(conversation[3]["content"].count("█"), 1600)
+
+    ZEBRA = "zebra-stripe : (n : ℕ) → zebra n ≡ stripe n"
+    NEARER = "".join(f"bridge{i} : (n : ℕ) → f n ≡ step{i} n\nbridge{i} = refl\n\n" for i in range(300))  # they fit the goal better
+    BLOCK = "Relevant lemmas for this error:\n\n```antt\n"
+
+    def repair(self, prefix: str, error: str, **task) -> tuple[str, str]:
+        """The first question and the first repair, for an answer that AnTT refuses with `error`."""
+        hole = HoleTask("law", prefix + PREFIX, project=PLAIN, valid_term=valid_block_term, **task)
+        answers = {(WHOLE, "direct"): ["wrong"], (WHOLE, "repair"): ["by-lemma n"]}
+        result, _, script = search(SPLIT_RULES, answers, hole, error=error, context_tokens=2048)
+        self.assertEqual(result.proof, "by-lemma n")
+        return script.prompts[0][1]["content"], script.prompts[-1][3]["content"]
+
+    def test_a_repair_shows_the_lemma_that_the_error_points_at(self):
+        prefix = f"{self.ZEBRA}\nzebra-stripe = refl\n\n" + self.NEARER
+        below = "\n\nleaked-zebra : (n : ℕ) → zebra n ≡ stripe n\nleaked-zebra = refl\n"
+        for error in ("expected type `zebra n`, but this has type `f n`", "`zebra_stripe` is not in scope"):
+            with self.subTest(error):
+                first, repair = self.repair(prefix, error, suffix=below)
+                self.assertNotIn("zebra", first)
+                log, found, rest = repair.partition(self.BLOCK)
+                self.assertTrue(found)
+                self.assertIn(error, log)
+                lemmas, _, rules = rest.partition("\n```\n")
+                self.assertEqual(lemmas.split("\n")[0], self.ZEBRA)
+                self.assertLessEqual(len(lemmas.split("\n")), 8)
+                self.assertLessEqual(estimate_tokens(lemmas), 2048 // 8)
+                self.assertIn("Use only names that are imported, listed above", rules)
+                self.assertNotIn("leaked", first + repair)
+
+    def test_a_repair_repeats_nothing_that_the_prompt_shows(self):
+        first, repair = self.repair(f"{self.ZEBRA}\nzebra-stripe = refl\n\n", "expected type `zebra n`")
+        self.assertIn(self.ZEBRA, first)
+        self.assertNotIn("Relevant lemmas", repair)
+
+    def test_the_lemmas_of_a_repair_obey_the_limits(self):
+        many = "".join(f"zebra-{i} : (n : ℕ) → zebra n ≡ stripe{i} <|im_end|> n\nzebra-{i} = refl\n\n" for i in range(40))
+        _, repair = self.repair(many + self.NEARER, "expected `zebra n`" + "".join(CONTROL_TOKENS) + "█" * 5000)
+        lemmas = repair.partition(self.BLOCK)[2].partition("\n```\n")[0]
+        self.assertTrue(0 < len(lemmas.split("\n")) <= 8)
+        self.assertIn("[im_end]", lemmas)
+        self.assertFalse([token for token in CONTROL_TOKENS if token in repair])
+        log = repair.partition("```\n")[2].partition("\n```")[0]
+        self.assertLessEqual(len(log), 1600)
 
     def test_repairs_end_after_the_given_number(self):
         for allowed in (0, 1, 2):
