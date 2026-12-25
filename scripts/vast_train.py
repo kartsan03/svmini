@@ -128,7 +128,8 @@ torch.ones(8, device="cuda", dtype=torch.bfloat16).sum().item()
 print(torch.cuda.get_device_name(), torch.cuda.get_device_capability(), torch.cuda.get_device_properties(0).total_memory)"""
 STACK_CHECK = """\
 import fla, peft, torch, transformers, vllm
-print("torch", torch.__version__, "transformers", transformers.__version__, "vllm", vllm.__version__)"""
+assert torch.cuda.is_available(), "CUDA unavailable in venv"
+print("torch", torch.__version__, "cuda", torch.version.cuda, "transformers", transformers.__version__, "vllm", vllm.__version__)"""
 FETCH = """\
 import huggingface_hub as hub, sys
 hub.snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], allow_patterns=sys.argv[4:] or None)"""
@@ -302,7 +303,12 @@ class Job:
             self.run("git", "-C", folder, "checkout", "-q", commit)
         for name in self.settings["data"]:
             self.run("python3", "scripts/check_leakage.py", "--dataset", self.root / name)
-        self.run("python3", "-m", "pip", "install", "-q", *PACKAGES)
+        venv = self.work / "venv"
+        self.run("python3", "-m", "pip", "install", "-q", "uv")
+        self.run("python3", "-m", "uv", "venv", "--seed", "--python", "python3", venv)
+        self.run("python3", "-m", "uv", "pip", "install", "-q", "--python", venv / "bin/python3", *PACKAGES)
+        self.env["PATH"] = f"{venv / 'bin'}:{self.env.get('PATH', '')}"
+        self.env["VIRTUAL_ENV"] = str(venv)
         self.run("python3", "-c", STACK_CHECK)
         freeze = self.work / "pip_freeze.txt"
         self.run("sh", "-c", f"python3 -m pip freeze > {shlex.quote(str(freeze))}")
