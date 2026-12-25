@@ -36,7 +36,7 @@ from svmini.corpus import (
     SEED, SHARES, Build, BuildError, CorpusBuilder, Record, RecordingChecker, allocation, check_shares, plain_text,
     supervised_answers,
 )
-from svmini.leakage import ForbiddenIndex, audit_training_records, read_jsonl
+from svmini.leakage import RATTLEBENCH, ForbiddenIndex, audit_training_records, read_jsonl
 from svmini.masking import MaskingError
 from svmini.proofbench import sha256
 
@@ -124,7 +124,7 @@ def summary(build: Build, checker: RecordingChecker) -> dict[str, Any]:
     }
 
 
-def _path(variable: str) -> dict[str, Any]:
+def path_argument(variable: str) -> dict[str, Any]:
     value = os.environ.get(variable)
     return {"type": Path, "default": Path(value) if value else None, "required": not value, "help": f"default: ${variable}"}
 
@@ -133,9 +133,12 @@ def parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build the S1 training corpus.")
     add_source_arguments(parser)
     parser.add_argument("--dev-file", type=Path, default=DEV_SET, help="frozen dev set (default: benchmarks/dev_150.jsonl)")
-    parser.add_argument("--antt-bin", **_path("SVMINI_ANTT_BIN"))
-    parser.add_argument("--tokenizer-path", **_path("SVMINI_TOKENIZER_PATH"))
-    parser.add_argument("--v1-conversations", **_path("SVMINI_V1_CONVERSATIONS_PATH"))
+    parser.add_argument(
+        "--rattlebench-file", type=Path, default=RATTLEBENCH, help="frozen RattleBench (default: benchmarks/rattlebench_1000.jsonl)"
+    )
+    parser.add_argument("--antt-bin", **path_argument("SVMINI_ANTT_BIN"))
+    parser.add_argument("--tokenizer-path", **path_argument("SVMINI_TOKENIZER_PATH"))
+    parser.add_argument("--v1-conversations", **path_argument("SVMINI_V1_CONVERSATIONS_PATH"))
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--target-size", type=int, default=4000)
     parser.add_argument("--workers", type=int, choices=range(1, MAX_WORKERS + 1), default=MAX_WORKERS)
@@ -159,7 +162,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         tokenizer = AutoTokenizer.from_pretrained(args.tokenizer_path, local_files_only=True)
         dev = read_jsonl(args.dev_file)
-        index = ForbiddenIndex.build(args.rattle_dir, args.proofbench_dir, args.rat_sdk_dir, dev)
+        bench = read_jsonl(args.rattlebench_file)
+        index = ForbiddenIndex.build(args.rattle_dir, args.proofbench_dir, args.rat_sdk_dir, dev, bench)
         rows = read_jsonl(args.v1_conversations)
         if args.check_log:
             args.check_log.parent.mkdir(parents=True, exist_ok=True)
@@ -201,11 +205,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         "train_file": "train_s1.jsonl", "train_sha256": sha256(text.encode()),
         "sources": {
             "rattle_commit": RATTLE_COMMIT, "antt_sha256": sha256(checker.binary.read_bytes()),
-            "dev_file_sha256": sha256(args.dev_file.read_bytes()), "v1_conversations_sha256": sha256(args.v1_conversations.read_bytes()),
+            "dev_file_sha256": sha256(args.dev_file.read_bytes()),
+            "rattlebench_file_sha256": sha256(args.rattlebench_file.read_bytes()),
+            "v1_conversations_sha256": sha256(args.v1_conversations.read_bytes()),
             "tokenizer_sha256": sha256((args.tokenizer_path / "tokenizer.json").read_bytes()),
         },
         **facts,
-        "leakage_audit": {"records": audit.total_records, "dev_tasks": len(dev), "violations": len(audit.violations)},
+        "leakage_audit": {
+            "records": audit.total_records, "dev_tasks": len(dev), "rattlebench_tasks": len(bench),
+            "violations": len(audit.violations),
+        },
         "hygiene_scan": {"violations": len(found)},
     }
     args.out_dir.mkdir(parents=True, exist_ok=True)

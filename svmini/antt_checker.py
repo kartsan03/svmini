@@ -66,6 +66,11 @@ _HOLED_TAIL = re.compile(r"\bholes?\b|undetermined implicit")
 _BAD_TAIL = re.compile(r"not accepted|\berrors?\b|stopped before|usable by signature|nothing of it was checked")
 
 
+def mentions_axioms(output: str) -> bool:
+    """Whether the checker names an axiom, be it only at the end of the summary line."""
+    return bool(_AXIOMS.search(output)) or any(_AXIOM_COUNT.search(found["tail"]) for found in _SUMMARY.finditer(output))
+
+
 def classify(exit_code: int | None, output: str, module: str = "src/Lib.antt") -> Status:
     """The verdict on one run. `exit_code` is None if the run was stopped for time."""
     if exit_code is None:
@@ -335,7 +340,7 @@ class HoleReport:
     @property
     def fits(self) -> bool:
         """Whether nothing but the open goals is left to do."""
-        return self.exit_code == 0 and not _AXIOMS.search(self.output)
+        return self.exit_code == 0 and not mentions_axioms(self.output)
 
 
 class AnttChecker:

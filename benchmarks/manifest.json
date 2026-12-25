@@ -54,17 +54,40 @@
       "checked_by_antt_alone": 90,
       "need_a_rattle_build": 60
     },
-    "lean_50": 50
+    "lean_50": 50,
+    "rattlebench_1000": {
+      "tasks": 1000,
+      "by_group": {
+        "third_party/iris-lean": 3,
+        "rattle/examples": 5,
+        "third_party/other": 10,
+        "rattle/library": 16,
+        "mathlib": 18,
+        "third_party/redtt": 26,
+        "lib/std": 44,
+        "port/collections": 60,
+        "third_party/cubical": 66,
+        "third_party/lean4": 68,
+        "lib/solver": 100,
+        "port/seplogic": 114,
+        "lib/reals": 140,
+        "lib/native": 150,
+        "port/cubical": 180
+      },
+      "files": 241
+    }
   },
   "leakage": {
-    "dev_150_vs_proofbench_and_rat_sdk": 0
+    "dev_150_vs_proofbench_and_rat_sdk": 0,
+    "rattlebench_1000_vs_proofbench_rat_sdk_and_dev_150": 0
   },
   "files": {
     "NOTICE": "6755bab564bb3796f7573c1f7dfd53275d3c4b584b440c3f1af8aa3c1ecd091d",
     "dev_150.jsonl": "296eb934ba9fc967b097f0e025dc20ee12e5d901419ff7909a0bd9ccfddd5426",
     "lean_50.jsonl": "c4b1a101344b144b4a6221c88fcca26aab9c436f9decefafa3fab3db93667243",
     "proofbench_strict/manifest.json": "2439058006b7e575c5f9e0d3a17a303a8285367e49df62634e6068f871dcc89f",
-    "rat_sdk_tasks.jsonl": "655ab39ea7087b043b7d2976c1d7fc4889ae77805f4fb0093cd8bdfc087d674f"
+    "rat_sdk_tasks.jsonl": "655ab39ea7087b043b7d2976c1d7fc4889ae77805f4fb0093cd8bdfc087d674f",
+    "rattlebench_1000.jsonl": "4c7ff9ec085ea93fa05a6633d8828ac2b711940b3ac926d9476404c26b1914a5"
   },
   "protocol_files": {
     "Impl.lean": "d4383cd32bcd112d67a89dcba03e6c5e5f4b913c29fd1ef956e8debb1108ca16",
@@ -74,5 +97,31 @@
     "Impl/Types.lean": "9bb1c6ba8beb96957448cf1eb030ef0b242eac16751bef456c040a4405f94252",
     "lakefile.toml": "8d2a389851dae0b9874b8952a7ef8870d53d4ebc30b7ce892b0a5f1b98f2e18a",
     "lean-toolchain": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a"
+  },
+  "rattlebench_1000": {
+    "seed": 20261224,
+    "checks": {
+      "flags": "--no-cache",
+      "references_accepted": 1000,
+      "bare_grind_refused": 1000,
+      "bare_refl_refused": 1000,
+      "holes_ruled_out": {
+        "grind: accepted": 130,
+        "refl: accepted": 11,
+        "the prompt is too long": 58,
+        "the prompt shows a proof": 119,
+        "the proof: refused": 1
+      },
+      "antt_sha256": "baa3ed199ff5deb7a4c15b682f8ac475b666d975021750d7ff6f68df70457890"
+    },
+    "strict_prompt_tokens": {
+      "p50": 2248,
+      "p90": 3818,
+      "p99": 4503,
+      "max": 4603,
+      "limit": 4608,
+      "max_length": 6144
+    },
+    "leaks": 0
   }
 }

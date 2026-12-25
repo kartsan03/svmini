@@ -40,7 +40,7 @@ from svmini.extractor import (
     MAX_FEEDBACK_CHARS, AnttFile, Declaration, extract_context, has_hole, parse, states_a_fact,
 )
 from svmini.leakage import (
-    ForbiddenIndex, alpha_canonicalize_antt_signature, audit_training_records, named_declarations,
+    RATTLEBENCH, ForbiddenIndex, alpha_canonicalize_antt_signature, audit_training_records, named_declarations, read_jsonl,
 )
 from svmini.library import Libraries, is_trivial, needs_what_is_below, provable, standalone_project, styles
 from svmini.proofbench import FREEZE_SHA256, GUIDE_PATH, ProofBench, load_proofbench, sha256
@@ -457,6 +457,18 @@ def as_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
+def with_rattlebench(manifest: dict, rows: list[dict], facts: dict) -> dict:
+    """The manifest with RattleBench-1000 in it. `freeze_rattlebench_1000.py` freezes that file after all the others."""
+    by_group = Counter(row["group"] for row in rows)
+    counts = {"tasks": len(rows), "by_group": dict(by_group), "files": len({row["path"] for row in rows})}
+    return manifest | {
+        "counts": manifest["counts"] | {"rattlebench_1000": counts},
+        "leakage": manifest["leakage"] | {"rattlebench_1000_vs_proofbench_rat_sdk_and_dev_150": facts["leaks"]},
+        "files": dict(sorted((manifest["files"] | {RATTLEBENCH.name: sha256(as_jsonl(rows))}).items())),
+        "rattlebench_1000": facts,
+    }
+
+
 def write_frozen(files: dict[Path, str], force: bool) -> None:
     changed = [path for path, text in files.items() if path.exists() and path.read_bytes() != text.encode()]
     if changed and not force:
@@ -513,7 +525,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     require_commit(rattle_dir, RATTLE_COMMIT)
     require_commit(rat_sdk_dir, RAT_SDK_COMMIT)
     bench = load_proofbench(rattle_dir, args.proofbench_dir)
-    index = ForbiddenIndex.build(rattle_dir, args.proofbench_dir, rat_sdk_dir)
+    index = ForbiddenIndex.build(rattle_dir, args.proofbench_dir, rat_sdk_dir, (), ())  # RattleBench is chosen after the dev set
     dev = choose_dev(rattle_dir, index)
     rat_sdk = rat_sdk_tasks(rat_sdk_dir)
 
@@ -567,6 +579,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "files": {name: sha256(text) for name, text in sorted(frozen.items())},
         "protocol_files": {name: sha256(text) for name, text in sorted(library.items())},
     }
+    if (out / RATTLEBENCH.name).is_file():
+        frozen[RATTLEBENCH.name] = (out / RATTLEBENCH.name).read_text(encoding="utf-8")
+        facts = json.loads((out / "manifest.json").read_text(encoding="utf-8"))[RATTLEBENCH.stem]
+        manifest = with_rattlebench(manifest, read_jsonl(out / RATTLEBENCH.name), facts)
     frozen["manifest.json"] = as_json(manifest)
     hashes = {f"benchmarks/{name}": text for name, text in frozen.items()} | {f"protocol/{name}": text for name, text in library.items()}
     files = {out / name: text for name, text in frozen.items()} | {protocol_dir / name: text for name, text in library.items()}

@@ -14,7 +14,7 @@ from support import REPO_ROOT, load_bench, needs_sources, sources
 
 import check_leakage
 from svmini.leakage import (
-    BLACKLISTED_FILES, ForbiddenIndex, alpha_canonicalize_antt_signature, audit_training_records,
+    BLACKLISTED_FILES, RATTLEBENCH, ForbiddenIndex, alpha_canonicalize_antt_signature, audit_training_records,
     normalize_antt_signature, read_jsonl, signature_ngrams,
 )
 
@@ -31,7 +31,8 @@ def small_index() -> ForbiddenIndex:
 
 @lru_cache(maxsize=1)
 def full_index() -> ForbiddenIndex:
-    return ForbiddenIndex.build(*sources())
+    """ProofBench and rat-sdk, as the later benchmarks were compared with them."""
+    return ForbiddenIndex.build(*sources(), (), ())
 
 
 def reasons(record: dict, index: ForbiddenIndex) -> set[str]:
@@ -145,6 +146,18 @@ class RealIndexTest(unittest.TestCase):
         self.assertIn("name", reasons(CLEAN, index))
         self.assertIn("alpha_signature", reasons(CLEAN | {"name": "z", "signature": "z : (u : Tree) → mirror (mirror u) ≡ u"}, index))
 
+    def test_rattlebench_joins_the_index_unasked(self):
+        index = ForbiddenIndex.build(*sources())
+        rows = read_jsonl(RATTLEBENCH)
+        for row in rows:
+            copy = CLEAN | {"name": "another", "signature": row["signature"], "closed_signature": row["closed_signature"]}
+            self.assertIn("name", reasons(CLEAN | {"name": row["name"]}, index), row["id"])
+            self.assertIn("alpha_signature", reasons(copy, index), row["id"])
+        self.assertEqual(reasons(CLEAN, index), set())
+        names = [statement.name for statement in index.names.values() if statement.origin == "rattlebench"]
+        self.assertEqual(sorted(names), sorted(row["name"] for row in rows))
+        self.assertFalse([statement for statement in full_index().names.values() if statement.origin == "rattlebench"])
+
     def test_a_missing_checkout_is_an_error(self):
         rattle, proofbench, _ = sources()
         with tempfile.TemporaryDirectory() as folder, self.assertRaises(FileNotFoundError):
@@ -165,9 +178,13 @@ class CommandTest(unittest.TestCase):
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             return self.run_file(path)
 
-    def run_file(self, path: Path) -> tuple[int, str]:
+    @staticmethod
+    def checkouts() -> list[str]:
         names = ("--rattle-dir", "--proofbench-dir", "--rat-sdk-dir")
-        arguments = ["--dataset", str(path), *(str(part) for pair in zip(names, sources()) for part in pair)]
+        return [str(part) for pair in zip(names, sources()) for part in pair]
+
+    def run_file(self, path: Path) -> tuple[int, str]:
+        arguments = ["--dataset", str(path), *self.checkouts()]
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             code = check_leakage.main(arguments)
@@ -176,7 +193,7 @@ class CommandTest(unittest.TestCase):
     def test_exit_codes(self):
         code, output = self.run_on(CLEAN)
         self.assertEqual(code, 0, output)
-        self.assertIn("150 dev tasks", output)
+        self.assertIn("150 dev tasks, 1000 RattleBench tasks", output)
         code, output = self.run_on(CLEAN, CLEAN | {"name": "add_right_comm"})
         self.assertEqual(code, 1)
         self.assertIn("FAILED: 1 leaks", output)
@@ -184,8 +201,22 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.run_file(Path("no-such-file.jsonl"))[0], 2)
 
     def test_a_copy_of_the_dev_set_is_a_leak(self):
-        self.assertEqual(self.run_file(DEV_SET)[0], 0)
+        code, output = self.run_file(DEV_SET)
+        self.assertEqual(code, 0, output)
+        self.assertIn("1000 RattleBench tasks", output)  # the dev set is exempt from itself alone
         self.assertEqual(self.run_on(*read_jsonl(DEV_SET)[:3])[0], 1)
+
+    def test_a_copy_of_rattlebench_is_a_leak(self):
+        code, output = self.run_file(RATTLEBENCH)
+        self.assertEqual(code, 0, output)
+        self.assertIn("150 dev tasks", output)
+        self.assertNotIn("1000 RattleBench tasks", output)
+        self.assertEqual(self.run_on(*read_jsonl(RATTLEBENCH)[:3])[0], 1)
+
+    def test_a_named_rattlebench_must_exist(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = check_leakage.main(["--dataset", str(DEV_SET), "--rattlebench", "no-such-file.jsonl", *self.checkouts()])
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":

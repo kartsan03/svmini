@@ -326,13 +326,16 @@ class MiniBuildTest(unittest.TestCase):
     def original(self, record: dict):
         """The task that a record came from, found again in the checkout."""
         rattle, _, _ = sources()
-        from svmini.corpus import antt_sources
+        from svmini.corpus import TRAINING_NAMED_IMPLICITS, antt_sources, mathlib_sources
         from svmini.library import Libraries
 
         if not hasattr(type(self), "sources_by_path"):
-            type(self).sources_by_path = {source.path: source for source in antt_sources(Libraries(rattle), self.index)}
+            libraries = Libraries(rattle)
+            found = [*antt_sources(libraries, self.index), *mathlib_sources(libraries, self.index)]
+            type(self).sources_by_path = {source.path: source for source in found}
         source = self.sources_by_path[record["path"]]
-        return next(task for task in tasks_of(source, True, build_s1_corpus.SEED) if f"/{task.key}" in f"{record['id']}/")
+        tasks = tasks_of(source, True, build_s1_corpus.SEED, max_implicits=TRAINING_NAMED_IMPLICITS)
+        return next(task for task in tasks if f"/{task.key}" in f"{record['id']}/")
 
     def test_refusals_are_real(self):
         repairs = self.of("repair")

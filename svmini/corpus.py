@@ -62,7 +62,9 @@ MAX_HOLE_OFFSET = 200_000  # characters above a hole; a prompt from a longer fil
 CHEAP_IMPORTS = 450_000  # characters that a check may load, for examples that need several checks each
 MAX_SAME_ANSWER = 2  # examples that share one answer, such as the parametricity proofs of similar iterators
 PER_FILE = 14  # examples of one style from one file
+ANTT_PER_FILE = 40  # the same for whole AnTT proofs: beside RattleBench-1000 few files are left, and only the largest reach this
 MAX_NAMED_IMPLICITS = 3  # `{A = …}` groups in one term: more of them mark machine-translated proofs
+TRAINING_NAMED_IMPLICITS = 5  # training takes a few more of these than a benchmark does
 
 LEGACY_NAME = bytes.fromhex("6f70656e70726f746f").decode()
 
@@ -597,7 +599,9 @@ def named_implicits(term: str) -> int:
 _CONTRACT = re.compile(r"-(?:goal|given|needs)\b")  # a type that a Rattle build generates
 
 
-def make_task(source: SourceFile, item: Declaration, pure: bool, seed: int, field_hole: bool = False) -> Task | None:
+def make_task(
+    source: SourceFile, item: Declaration, pure: bool, seed: int, field_hole: bool = False, max_implicits: int = MAX_NAMED_IMPLICITS
+) -> Task | None:
     """The hole of a declaration, or None if it makes no fair or no clean example.
 
     With `field_hole` it is one field of the record that proves the declaration, and the prompt shows the others.
@@ -621,7 +625,7 @@ def make_task(source: SourceFile, item: Declaration, pure: bool, seed: int, fiel
     hole, answer = whole, reference_of(file, whole)
     if pure:
         answer = one_line(answer)
-        if named_implicits(answer) > MAX_NAMED_IMPLICITS or needs_what_is_below(file, item):
+        if named_implicits(answer) > max_implicits or needs_what_is_below(file, item):
             return None
     elif field_hole:
         fields = [part for part in field_holes(file, item) if usable(reference_of(file, part))]
@@ -636,20 +640,22 @@ def make_task(source: SourceFile, item: Declaration, pure: bool, seed: int, fiel
     return Task(source, item, hole, answer, pure)
 
 
-def tasks_of(source: SourceFile, pure: bool, seed: int, field_hole: bool = False) -> list[Task]:
+def tasks_of(
+    source: SourceFile, pure: bool, seed: int, field_hole: bool = False, max_implicits: int = MAX_NAMED_IMPLICITS
+) -> list[Task]:
     """All usable holes of a file, in the seed's order."""
-    tasks = [task for item in provable(source.file) if (task := make_task(source, item, pure, seed, field_hole)) is not None]
-    return sorted(tasks, key=lambda task: ordered(seed, task.key))
+    found = (make_task(source, item, pure, seed, field_hole, max_implicits) for item in provable(source.file))
+    return sorted((task for task in found if task is not None), key=lambda task: ordered(seed, task.key))
 
 
 # How much of the whole-term AnTT examples each library gives. What one cannot give goes to the others.
 ANTT_WEIGHTS = {
     "lib/native": 18, "lean4": 18, "cubical/lib": 13, "mathlib-port": 13, "cubical/src": 9, "lib/reals": 7, "lib/solver": 7,
-    "iris-lean": 6, "lib/std": 5, "redtt": 2, "other": 1, "mathlib": 3,
+    "iris-lean": 6, "lib/std": 5, "redtt": 2, "other": 1, "mathlib": 3, "seplogic": 5,
 }
 # Nearly all of the big mathlib port rests on `lem` or `ac`, or loads more than a check on a small machine can take. These
 # parts do not. AnTT still checks every file with no axiom allowed, so a wrong entry here costs a check and no example.
-MATHLIB_PARTS = ("SolverAdapter", "Base/AnyProof.antt", "Base/Real/Carry.antt")
+MATHLIB_PARTS = ("SolverAdapter", "Base/AnyProof.antt", "Base/Nat/Laws.antt", "Base/Real/Carry.antt")
 MATHLIB_IMPORTS = 1_200_000
 
 
@@ -660,16 +666,20 @@ def antt_group(path: str) -> str | None:
         if parts[2] == "cubical":
             return "cubical/lib" if parts[3] == "lib" else "cubical/src"
         return {"lean4": "lean4", "mathlib": "mathlib-port", "iris-lean": "iris-lean", "redtt": "redtt"}.get(parts[2], "other")
+    if parts[:3] == ("antt", "port", "seplogic"):
+        return "seplogic"
     if parts[:2] == ("antt", "lib"):
         return {"native": "lib/native", "native-text": "lib/native", "reals": "lib/reals", "solver": "lib/solver"}.get(parts[2], "lib/std")
     return None
 
 
-def antt_sources(libraries: Libraries, index: ForbiddenIndex) -> Iterator[SourceFile]:
+def antt_sources(
+    libraries: Libraries, index: ForbiddenIndex, group_of: Callable[[str], str | None] = antt_group
+) -> Iterator[SourceFile]:
     """Every library file that rests on no axiom and is no benchmark's."""
     for folder, module, real in libraries.modules():
         path = real.relative_to(libraries.root).as_posix()
-        group = antt_group(path)
+        group = group_of(path)
         if group is None or index.path_reason(path) or index.path_reason(f"{folder}/{module}"):
             continue
         text = libraries.text(real)
@@ -679,14 +689,16 @@ def antt_sources(libraries: Libraries, index: ForbiddenIndex) -> Iterator[Source
         yield SourceFile(path, text, group, index, libraries.project(folder, module), cost)
 
 
-def mathlib_sources(libraries: Libraries, index: ForbiddenIndex) -> Iterator[SourceFile]:
+def mathlib_sources(
+    libraries: Libraries, index: ForbiddenIndex, parts: Sequence[str] = MATHLIB_PARTS
+) -> Iterator[SourceFile]:
     """Files of the big mathlib port that a check can load in seconds."""
     folder = "antt/mathlib"
     base = (libraries.root / folder / "src").resolve()
     mounts = (("mathlib", folder), *libraries.mounts[folder].items())
     # The file is checked as a module of its own that mounts the library. The project names no axiom, so none is let in.
     project = AnttProject("bench", mounts=mounts, native_extensions=libraries.extensions[folder])
-    paths = [path for part in MATHLIB_PARTS for path in ([base / part] if part.endswith(".antt") else (base / part).rglob("*.antt"))]
+    paths = [path for part in parts for path in ([base / part] if part.endswith(".antt") else (base / part).rglob("*.antt"))]
     for path in sorted(paths):
         name = path.relative_to(libraries.root).as_posix()
         text = libraries.text(path)
@@ -1104,7 +1116,7 @@ class CorpusBuilder:
         sources = [*antt_sources(libraries, self.index), *mathlib_sources(libraries, self.index)]
         pool: dict[str, list[Task]] = {group: [] for group in ANTT_WEIGHTS}
         for source in sources:
-            pool[source.group] += tasks_of(source, True, self.seed)
+            pool[source.group] += tasks_of(source, True, self.seed, max_implicits=TRAINING_NAMED_IMPLICITS)
         for group, tasks in pool.items():
             tasks.sort(key=lambda task: ordered(self.seed, task.key))
         self.report(f"AnTT holes: {({group: len(tasks) for group, tasks in pool.items()})}")
@@ -1119,7 +1131,7 @@ class CorpusBuilder:
         self._need(got, repairs, "repairs")
 
         strict = round((whole + subholes) * STRICT_SHARE)
-        self._fill_whole_terms(mixed(pool, ANTT_WEIGHTS), "pure_antt", {"strict": strict, "interactive": whole - strict})
+        self._fill_whole_terms(mixed(pool, ANTT_WEIGHTS), "pure_antt", {"strict": strict, "interactive": whole - strict}, ANTT_PER_FILE)
 
     def _fill_whole_terms(self, tasks: Iterable[Task], bucket: str, wanted: dict[str, int], per_file: int = PER_FILE) -> None:
         """Take tasks until each mode has its number. What AnTT or the audit refuses is made up for in the next round."""

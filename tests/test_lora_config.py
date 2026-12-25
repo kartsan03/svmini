@@ -5,8 +5,11 @@ import io
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for `python -m unittest tests/test_lora_config.py`
 
 import support
 from support import REPO_ROOT, needs_torch, write_adapter
@@ -14,6 +17,8 @@ from support import REPO_ROOT, needs_torch, write_adapter
 import merge_lora
 from svmini import constants
 from svmini.lora import (
+    V1_ABLATION,
+    V2_FULL,
     build_lora_config,
     expected_qwen35_lora_keys,
     select_lora_modules,
@@ -27,14 +32,15 @@ TARGETS = {
     "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
     "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a", "out_proj",
 }  # fmt: skip
+V1_TARGETS = {"q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"}
 
 
 def adapter_keys(modules):
     return [f"base_model.model.{name}.lora_{side}.weight" for name in modules for side in "AB"]
 
 
-def expected_modules():
-    return [key.removesuffix(".weight") for key in expected_qwen35_lora_keys()]
+def expected_modules(profile=V2_FULL):
+    return [key.removesuffix(".weight") for key in expected_qwen35_lora_keys(profile)]
 
 
 def synthetic_modules():
@@ -64,31 +70,80 @@ class ConfigTest(unittest.TestCase):
                 self.assertEqual(cfg["base_model_id"], "Qwen/Qwen3.5-4B")
                 self.assertEqual(cfg["base_model_revision"], "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a")
                 self.assertIs(cfg["trust_remote_code"], False)
-                self.assertEqual((cfg["r"], cfg["alpha"], cfg["lora_dropout"]), (32, 64, 0.05))
-                self.assertEqual(len(cfg["target_modules"]), 12)
-                self.assertEqual(set(cfg["target_modules"]), TARGETS)
-                self.assertEqual(cfg["exclude_modules"], ".*(visual|mtp).*")
-                self.assertEqual((cfg["max_length"], cfg["oom_fallback_lengths"]), (6144, [4096, 3072]))
+                self.assertEqual((cfg["lora_dropout"], cfg["exclude_modules"]), (0.05, ".*(visual|mtp).*"))
+                self.assertEqual(cfg["oom_fallback_lengths"], [4096, 3072])
                 self.assertIs(cfg["drop_overlong_never_truncate_proofs"], True)
                 self.assertEqual((cfg["lr"], cfg["warmup_ratio"], cfg["weight_decay"]), (lr, 0.1, 0.01))
                 self.assertEqual((cfg["lr_schedule"], cfg["merge_dtype"]), ("cosine", "float32"))
 
-    def test_config_that_leaves_the_plan_is_rejected(self):
-        cfg = json.loads((REPO_ROOT / "configs/sft_s2.json").read_text())
-        changes = [
-            {"r": 16},
-            {"target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]},
-            {"exclude_modules": None},
-            {"merge_dtype": "bfloat16"},
-            {"trust_remote_code": True},
-            {"learning_rate": 1e-4},
-        ]
+    def test_full_layout_configs(self):
+        """No config key can weaken these two: all 12 projections, 248 pairs."""
+        for name in ("sft_s2", "ei_s3"):
+            with self.subTest(name):
+                path = REPO_ROOT / "configs" / f"{name}.json"
+                self.assertNotIn("lora_profile", json.loads(path.read_text()))
+                cfg = train.load_config(path)
+                self.assertEqual(cfg["lora_profile"], V2_FULL)
+                self.assertEqual((cfg["r"], cfg["alpha"], len(cfg["target_modules"])), (32, 64, 12))
+                self.assertEqual(set(cfg["target_modules"]), TARGETS)
+                self.assertEqual(len(select_lora_modules(synthetic_modules(), cfg["lora_profile"])), 248)
+                self.assertEqual((cfg["max_length"], cfg["max_tokens_per_batch"]), (6144, 8192))
+                self.assertEqual((cfg["max_batch_size"], cfg["gradient_accumulation_steps"]), (4, 4))
+
+    def test_ablation_config_has_the_settings_of_v1(self):
+        cfg = train.load_config(REPO_ROOT / "configs/s1b_v1_mask_fix.json")
+        expected = {
+            "lora_profile": V1_ABLATION, "r": 16, "alpha": 32, "seed": 20261220, "max_length": 3072,
+            "max_tokens_per_batch": 3072, "max_batch_size": 1, "gradient_accumulation_steps": 8, "epochs": 1,
+            "lr": 1e-4, "warmup_ratio": 0.1, "weight_decay": 0.01, "max_grad_norm": 1.0,
+        }  # fmt: skip
+        self.assertEqual({key: cfg[key] for key in expected}, expected)
+        self.assertEqual((len(cfg["target_modules"]), set(cfg["target_modules"])), (7, V1_TARGETS))
+        selected = select_lora_modules(synthetic_modules(), cfg["lora_profile"])
+        self.assertEqual(len(selected), 128)
+        self.assertFalse([name for name in selected if "visual" in name or "mtp" in name or "linear_attn" in name])
+
+    def assert_rejected(self, cfg, changes):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "config.json")
             for change in changes:
                 path.write_text(json.dumps(cfg | change))
                 with self.subTest(change), self.assertRaises((ValueError, train.TrainError)):
                     train.load_config(path)
+
+    def test_config_that_leaves_the_plan_is_rejected(self):
+        v1_layout = {"r": 16, "alpha": 32, "target_modules": sorted(V1_TARGETS)}
+        changes = [
+            {"r": 16},
+            {"alpha": 32},
+            {"target_modules": sorted(V1_TARGETS)},
+            v1_layout,
+            v1_layout | {"lora_profile": V1_ABLATION},
+            {"lora_profile": V1_ABLATION},
+            {"lora_profile": V2_FULL},
+            {"exclude_modules": None},
+            {"merge_dtype": "bfloat16"},
+            {"trust_remote_code": True},
+            {"learning_rate": 1e-4},
+        ]
+        for name in ("sft_s2", "ei_s3"):
+            self.assert_rejected(json.loads((REPO_ROOT / f"configs/{name}.json").read_text()), changes)
+
+    def test_ablation_profile_is_exact_and_must_be_named(self):
+        cfg = json.loads((REPO_ROOT / "configs/s1b_v1_mask_fix.json").read_text())
+        changes = [
+            {"lora_profile": V2_FULL},
+            {"lora_profile": "v1"},
+            {"r": 32},
+            {"alpha": 64},
+            {"target_modules": sorted(TARGETS)},
+            {"target_modules": sorted(V1_TARGETS - {"q_proj"})},
+            {"exclude_modules": None},
+            {"config_id": "sft_s2"},
+        ]
+        self.assert_rejected(cfg, changes)
+        del cfg["lora_profile"]
+        self.assert_rejected(cfg, [{}])
 
     def test_lora_config_values(self):
         config = build_lora_config()
@@ -179,6 +234,24 @@ class AdapterVerificationTest(unittest.TestCase):
             self.assertEqual((good.pair_count, good.tensor_count), (248, 496))
             self.assertFalse(verify_adapter_safetensors(write_adapter(Path(folder, "rank"), keys, rank=16)).passed)
             self.assertFalse(verify_adapter_safetensors(write_adapter(Path(folder, "dora"), keys, use_dora=True)).passed)
+
+    def test_each_profile_accepts_only_its_own_adapter(self):
+        full, v1 = (adapter_keys(expected_modules(profile)) for profile in (V2_FULL, V1_ABLATION))
+        result = verify_adapter_keys(v1, V1_ABLATION)
+        self.assertEqual((result.passed, result.pair_count, result.tensor_count), (True, 128, 256))
+        self.assertFalse(verify_adapter_keys(full, V1_ABLATION).passed)
+        self.assertFalse(verify_adapter_keys(v1).passed)
+        for extra in ("model.visual.blocks.0.attn.qkv", "mtp.layers.0.mlp.up_proj"):
+            self.assertFalse(verify_adapter_keys(v1 + adapter_keys([extra]), V1_ABLATION).passed)
+        with tempfile.TemporaryDirectory() as folder:
+            good = write_adapter(Path(folder, "good"), v1, rank=16, lora_alpha=32)
+            self.assertTrue(verify_adapter_safetensors(good, V1_ABLATION).passed)
+            self.assertFalse(verify_adapter_safetensors(good).passed)
+            for name, settings in {"rank": {"rank": 32, "lora_alpha": 32}, "alpha": {"rank": 16, "lora_alpha": 64}}.items():
+                wrong = write_adapter(Path(folder, name), v1, **settings)
+                self.assertFalse(verify_adapter_safetensors(wrong, V1_ABLATION).passed)
+        with self.assertRaises(ValueError):
+            verify_adapter_keys(v1, "v1")
 
 
 class MergeDtypeTest(unittest.TestCase):

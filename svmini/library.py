@@ -4,7 +4,7 @@ Shared by the frozen benchmarks and the training corpus, so that both cut holes 
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 import json
 import os
@@ -78,25 +78,30 @@ class Libraries:
         key = (folder, path)
         if key not in self.links:
             code = blank_comments(self.text(path))
-            libraries = {self.folders[folder]: folder, **self.mounts[folder]}
-            found = set()
-            for name in set(re.findall(r"(?<![^\s(){}⦃⦄;,])\w+(?:\.[^\s(){}⦃⦄.;,]+)+", code)):
-                parts = name.split(".")
-                if parts[0] in libraries:
-                    place = libraries[parts[0]]
-                    for length in range(2, len(parts) + 1):
-                        file = self.root / place / "src" / Path(*parts[1:length]).with_suffix(".antt")
-                        if file.is_file():
-                            found.add((place, file))
-            self.links[key] = (found, names_an_axiom(code))
+            self.links[key] = (self._named_files(code, {self.folders[folder]: folder, **self.mounts[folder]}), names_an_axiom(code))
         return self.links[key]
+
+    def _named_files(self, code: str, libraries: Mapping[str, str]) -> set[tuple[str, Path]]:
+        found = set()
+        for name in set(re.findall(r"(?<![^\s(){}⦃⦄;,])\w+(?:\.[^\s(){}⦃⦄.;,]+)+", code)):
+            parts = name.split(".")
+            if parts[0] in libraries:
+                place = libraries[parts[0]]
+                for length in range(2, len(parts) + 1):
+                    file = self.root / place / "src" / Path(*parts[1:length]).with_suffix(".antt")
+                    if file.is_file():
+                        found.add((place, file))
+        return found
 
     def imported_chars(self, folder: str, module: str, limit: int) -> int:
         """Characters in everything that a module may load, or a number above `limit` as soon as it is passed.
 
         AnTT checks all of it again with `--no-cache`, so this tells how long a check takes, on any machine alike.
         """
-        waiting, seen, total = [(folder, self.root / folder / module)], set(), 0
+        return self._chars([(folder, self.root / folder / module)], limit)
+
+    def _chars(self, waiting: list[tuple[str, Path]], limit: int) -> int:
+        seen, total = set(), 0
         while waiting and total <= limit:
             key = waiting.pop()
             if key not in seen:
@@ -106,7 +111,10 @@ class Libraries:
         return total
 
     def reaches_an_axiom(self, folder: str, module: str) -> bool:
-        waiting, seen = [(folder, self.root / folder / module)], set()
+        return self._any_axiom([(folder, self.root / folder / module)])
+
+    def _any_axiom(self, waiting: list[tuple[str, Path]]) -> bool:
+        seen = set()
         while waiting:
             key = waiting.pop()
             if key in seen:
@@ -117,6 +125,12 @@ class Libraries:
                 return True
             waiting += found
         return False
+
+    def outside(self, text: str, project: AnttProject, limit: int) -> tuple[bool, int]:
+        """For a file of no library: whether it reaches an axiom through its mounts, and what `imported_chars` counts."""
+        code = blank_comments(text)
+        files = sorted(self._named_files(code, dict(project.mounts)))
+        return names_an_axiom(code) or self._any_axiom(list(files)), len(text) + self._chars(list(files), limit)
 
     def project(self, folder: str, module: str) -> AnttProject:
         return AnttProject(self.folders[folder], module, tuple(self.mounts[folder].items()), self.extensions[folder], folder)

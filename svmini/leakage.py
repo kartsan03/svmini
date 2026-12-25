@@ -1,4 +1,4 @@
-"""Keep ProofBench, rat-sdk and the dev set out of the training data.
+"""Keep ProofBench, rat-sdk, the dev set and RattleBench-1000 out of the training data.
 
 A training record is refused if its source file, its name or its statement is that of a frozen task. The
 statement is compared as text, up to renaming of bound variables, and by 6-token n-grams. A record that gives
@@ -28,6 +28,7 @@ BLACKLISTED_FILES = {
 }
 BLACKLISTED_PATHS = frozenset(BLACKLISTED_FILES) | frozenset(BLACKLISTED_FILES.values())
 TEST_ONLY_REPO = "rat-sdk"
+RATTLEBENCH = Path(__file__).resolve().parents[1] / "benchmarks" / "rattlebench_1000.jsonl"
 
 NGRAM = 6
 # Two statements are near copies if they share this part of all their n-grams, or if one contains nearly all of
@@ -165,7 +166,7 @@ def signature_ngrams(sig: str, n: int = NGRAM) -> frozenset[tuple[str, ...]]:
 
 @dataclass(frozen=True)
 class Statement:
-    origin: str  # proofbench, rat-sdk or dev
+    origin: str  # proofbench, rat-sdk, dev or rattlebench
     name: str
 
 
@@ -192,7 +193,14 @@ class ForbiddenIndex:
         proofbench_dir: Path | str,
         rat_sdk_dir: Path | str,
         dev_records: Iterable[Mapping] | None = None,
+        rattlebench_1000_records: Iterable[Mapping] | None = None,
     ) -> ForbiddenIndex:
+        """`rattlebench_1000_records` defaults to the frozen file, if there is one.
+
+        Only what is compared with RattleBench itself, or was frozen before it, may pass an empty list here.
+        """
+        if rattlebench_1000_records is None:
+            rattlebench_1000_records = read_jsonl(RATTLEBENCH) if RATTLEBENCH.is_file() else ()
         index = cls(Path(rattle_dir).resolve(), Path(rat_sdk_dir).resolve())
         for path in BLACKLISTED_PATHS:
             if not (index.rattle_dir / path).is_file():
@@ -218,8 +226,9 @@ class ForbiddenIndex:
             for item in named_declarations(file):
                 index.add("rat-sdk", item.name, file.signature(item), file.closed_signature(item))
 
-        for record in dev_records or ():
-            index.add("dev", record["name"], record["signature"], record.get("closed_signature", ""))
+        for origin, records in (("dev", dev_records or ()), ("rattlebench", rattlebench_1000_records)):
+            for record in records:
+                index.add(origin, record["name"], record["signature"], record.get("closed_signature", ""))
         return index
 
     def add(self, origin: str, name: str, *signatures: str) -> None:
