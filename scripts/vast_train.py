@@ -99,6 +99,7 @@ STAGES = {
     "eval_final": ("eval_final",),
     "eval_s1b": ("eval_s1b",),
     "all": ("s2_sft", "s1b", "eval_baselines", "s3"),
+    "post_s2": ("s2_select", "eval_baselines", "s3", "post_s2_dpo", "eval_final", "s1b", "eval_s1b"),
 }
 SOURCES = {
     "rattle": ("https://github.com/anthropics/rattle.git", RATTLE_COMMIT),
@@ -187,6 +188,7 @@ class Job:
             "PIP_BREAK_SYSTEM_PACKAGES": "1", "PYTHONUNBUFFERED": "1",
         }
         self.best: dict[str, Any] | None = None
+        self.s1b_trained: Path | None = None
         self.history: list[dict[str, Any]] = []  # summaries of dev_150: before S3, then after each round
         self.unfinished: tuple[str, Path] | None = None
         self.published: dict[str, dict[str, Any]] = {}
@@ -323,9 +325,12 @@ class Job:
         source = self.settings["v1"]
         if source in ("", "upload"):
             return self.root / "v1_adapter" if source else None
+        cached = self.root / "v1_hf" / V1_SUBFOLDER
+        if not self.dry and cached.is_dir():
+            return cached
         repo, _, revision = source.partition("@")
         self.run("python3", "-c", FETCH, repo, revision, self.root / "v1_hf", f"{V1_SUBFOLDER}/*")
-        return self.root / "v1_hf" / V1_SUBFOLDER
+        return cached
 
     def train(self, name: str, config: str, data: str, adapters: Mapping[str, str], resume: Path | None = None) -> Path:
         folder = self.work / name
@@ -418,8 +423,25 @@ class Job:
         self.history = [self.best["summary"]]
         self.save_best()
 
+    def s2_select(self) -> None:
+        """Evaluate an uploaded S2 adapter strictly on dev_150 to choose its thinking mode before S3."""
+        adapter = self.root / "resume_adapter"
+        self.publish(adapter, "adapters/s2_start")
+        merged = self.merge(adapter, "s2_start")
+        base = self.dev_150("s2_start", adapter, merged)
+        thoughts = [
+            self.attempt(self.dev_150, "s2_start", adapter, merged, "think", budget) for budget in (256, 512)
+        ]
+        self.best = max([base, *filter(None, thoughts)], key=lambda one: one["passed"])
+        self.history = [self.best["summary"]]
+        self.save_best()
+
     def s1b(self) -> None:
+        if self.settings["stage"] == "post_s2" and not self.dry and self.end - time.time() < 25 * 60:
+            print("skipping s1b: less than 25 minutes left", flush=True)
+            return
         folder = self.train("s1b", "configs/s1b_v1_mask_fix.json", "train_s1b.jsonl", {"s1b_mask_fix": "adapter"})
+        self.s1b_trained = folder / "adapter"
         merged = self.merge(folder / "adapter", "s1b", first_version=True)
         self.attempt(self.evaluate, "s1b_v2prompt", merged, "dev_150")
         self.attempt(self.evaluate, "s1b_minimal", merged, "dev_150", style="minimal_baseline")
@@ -446,8 +468,12 @@ class Job:
             self.start_from_upload()
         if self.best is None:
             raise StepFailed("S3 has no adapter to start from")
+        reserve = (ROUND_MINUTES + 35) * 60 if self.settings["stage"] == "post_s2" else ROUND_MINUTES * 60
         for _ in range(self.settings["rounds"]):
-            if not self.dry and self.end - time.time() < ROUND_MINUTES * 60:
+            if not self.dry and self.end - time.time() < reserve:
+                if self.settings["stage"] == "post_s2":
+                    print(f"stopping S3 before round {len(self.history)} to reserve time for eval_final", flush=True)
+                    break
                 raise OutOfTime(f"less than {ROUND_MINUTES} minutes are left, too few for round {len(self.history)} of S3")
             if not self.s3_round(len(self.history)):
                 break
@@ -523,14 +549,74 @@ class Job:
         self.best = new if kept else old
         self.save_best()
 
+    def post_s2_dpo(self) -> None:
+        """Optional offline DPO on pairs harvested in S3 during post_s2; kept strictly if dev_150 improves."""
+        if self.best is None:
+            return
+        pairs = self.work / "all_dpo_pairs.jsonl"
+        if not self.dry:
+            if self.end - time.time() < 45 * 60:
+                print("skipping post_s2 DPO to reserve time for eval_final", flush=True)
+                return
+            seen: set[str] = set()
+            lines: list[str] = []
+            for path in sorted(self.work.glob("s3_r*/round_*_dpo_pairs.jsonl")):
+                for raw in path.read_text(encoding="utf-8").splitlines():
+                    if not raw.strip():
+                        continue
+                    obj = json.loads(raw)
+                    pid = str(obj.get("id", ""))
+                    if pid in seen:
+                        obj["id"] = f"{pid}__dup{len(lines)}"
+                    seen.add(obj["id"])
+                    lines.append(json.dumps(obj, ensure_ascii=False))
+            if len(lines) < 30:
+                print(f"skipping post_s2 DPO: only {len(lines)} harvested pairs (< 30)", flush=True)
+                return
+            pairs.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.publish(pairs, "s3/all_dpo_pairs.jsonl")
+        old, folder = self.best, self.work / "dpo"
+        self.unfinished = ("dpo", folder)
+        self.run(
+            "python3", "scripts/train_dpo.py", "--pairs-file", pairs, "--resume-adapter", old["adapter"],
+            "--reference", "start", "--objective", "dpo", "--lr", "5e-6", "--backend", "hf", "--out-dir", folder,
+        )
+        self.publish(folder / "dpo-report.json", "reports/dpo-report.json")
+        self.publish(folder / "adapter", "adapters/dpo")
+        self.unfinished = None
+        new = self.dev_150("dpo", folder / "adapter", self.merge(folder / "adapter", "dpo"), old["thinking"], old["budget"])
+        kept = new["passed"] * old["total"] > old["passed"] * new["total"]
+        ei, dpo = ({key: one[key] for key in ("passed", "total")} for one in (old, new))
+        if not self.dry:
+            verdict = "kept" if kept else "refused, the adapter from before stays"
+            print(f"keep_dpo: dev_150 {ei['passed']}/{ei['total']} -> {dpo['passed']}/{dpo['total']}: {verdict}", flush=True)
+        self.progress["keep_dpo"] = {"dev_150_ei": ei, "dev_150_dpo": dpo, "kept": kept}
+        self.drop((old if kept else new)["merged"])
+        self.best = new if kept else old
+        self.save_best()
+
     def eval_final(self) -> None:
         """The chosen model, once, on everything. Nothing may be chosen by these scores."""
         label = self.settings["label"]
+        if self.settings["stage"] == "post_s2" and self.best is not None:
+            merged = self.best["merged"] if (self.best.get("merged") and (self.dry or self.best["merged"].is_dir())) else self.merge(self.best["adapter"], label)
+            self.progress["eval_final"] = {
+                "label": label, "adapter": f"adapters/{self.best['name']}",
+                "thinking": self.best["thinking"], "budget": self.best["budget"],
+            }
+            self.save_progress()
+            self.evaluate(label, merged, ALL_FIVE, thinking=self.best["thinking"], budget=self.best["budget"])
+            self.drop(merged)
+            return
         merged = self.uploaded or self.merge(self.root / "resume_adapter", label)
         self.evaluate(label, merged, ALL_FIVE, thinking=self.settings["thinking"], budget=self.settings["budget"])
 
     def eval_s1b(self) -> None:
         """The tool tasks with the fixed mask and with the buggy one, both from FP16 weights, so that only the training differs."""
+        if self.settings["stage"] == "post_s2" and not self.dry:
+            if self.end - time.time() < 15 * 60 or not getattr(self, "s1b_trained", None):
+                print("skipping eval_s1b: insufficient time or s1b not trained", flush=True)
+                return
 
         def tool_tasks(label: str, adapter: Path) -> Path:
             merged, folder = self.merge(adapter, label, first_version=True), self.work / "tools" / label
@@ -544,7 +630,7 @@ class Job:
             self.drop(merged)
             return folder / "tool_use_result.json"
 
-        fixed = tool_tasks("s1b_fixed_mask", self.root / "s1b_adapter")
+        fixed = tool_tasks("s1b_fixed_mask", getattr(self, "s1b_trained", None) or (self.root / "s1b_adapter"))
         if v1 := self.fetch_v1():
             buggy, combined = tool_tasks("v1_buggy_mask", v1), self.work / "s1b.json"
             self.run(
@@ -710,6 +796,8 @@ def inputs_of(args: argparse.Namespace) -> dict[str, Path | None]:
         needed["s3_pool.jsonl"] = args.s3_pool
     if "dpo" in stages:
         needed["dpo_pairs.jsonl"] = args.pairs_file
+    if "eval_s1b" in stages:
+        needed[V1_TEST] = args.v1_test_split
     return needed
 
 
@@ -724,8 +812,9 @@ def v1_source(args: argparse.Namespace) -> str:
 
 
 def settings_of(args: argparse.Namespace, commit: str = "HEAD") -> dict[str, Any]:
+    default_rounds = 3 if args.stage == "all" else 2 if args.stage == "post_s2" else 1
     return {
-        "stage": args.stage, "rounds": args.s3_rounds or (3 if args.stage == "all" else 1), "v1": v1_source(args),
+        "stage": args.stage, "rounds": args.s3_rounds or default_rounds, "v1": v1_source(args),
         "resume": args.resume_adapter is not None, "merged": args.merged_dir is not None, "label": args.model_label or "final",
         "thinking": args.thinking_mode or "none", "budget": args.think_budget or 256,
         "data": [name for name in inputs_of(args) if name.endswith(".jsonl") and name != V1_TEST],  # what is trained on
@@ -742,11 +831,11 @@ def check_inputs(args: argparse.Namespace) -> None:
     for name, path in inputs_of(args).items():
         if path is None or not path.is_file() or not path.stat().st_size:
             raise ValueError(f"the stage {args.stage} needs {flags[name]}, found {path}")
-    if args.stage == "eval_s1b":
+    if V1_TEST in inputs_of(args):
         from eval_s1b_tools import load_tasks
 
         load_tasks(args.v1_test_split)  # it compares the hash of the frozen split
-    else:
+    if "antt.gz" in inputs_of(args):
         with open(args.antt_gz, "rb") as handle:
             if handle.read(2) != b"\x1f\x8b":
                 raise ValueError("--antt-gz is not a gzip file")
@@ -928,7 +1017,7 @@ def rent_and_train(args: argparse.Namespace) -> int:
 def missing_options(args: argparse.Namespace) -> list[str]:
     """What a rental needs beside the files. A plan can do without."""
     missing = []
-    if args.stage in ("s3_round", "dpo") and not args.resume_adapter:
+    if args.stage in ("s3_round", "dpo", "post_s2") and not args.resume_adapter:
         missing.append("--resume-adapter")
     if args.stage == "eval_s1b" and not args.s1b_adapter:
         missing.append("--s1b-adapter")
@@ -1025,8 +1114,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.resume_adapter and args.stage in ("eval_baselines", "s1b", "eval_s1b"):
         parser.error(f"--resume-adapter has no use in {args.stage}")
     for flag, stages in {
-        "--pairs-file": ("dpo",), "--merged-dir": ("eval_final",), "--model-label": ("eval_final",), "--thinking-mode": ("eval_final", "dpo"),
-        "--think-budget": ("eval_final", "dpo"), "--s1b-adapter": ("eval_s1b",), "--v1-test-split": ("eval_s1b",),
+        "--pairs-file": ("dpo",), "--merged-dir": ("eval_final",), "--model-label": ("eval_final", "post_s2"),
+        "--thinking-mode": ("eval_final", "dpo"), "--think-budget": ("eval_final", "dpo"),
+        "--s1b-adapter": ("eval_s1b",), "--v1-test-split": ("eval_s1b", "post_s2"),
     }.items():
         if getattr(args, flag[2:].replace("-", "_")) is not None and args.stage not in stages:
             parser.error(f"{flag} has no use in {args.stage}")

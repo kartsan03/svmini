@@ -169,6 +169,7 @@ class PlanTest(TemporaryFolder):
         "eval_final": {"merge_lora.py", "eval_vllm.py"},
         "eval_s1b": {"eval_s1b_tools.py"},
         "all": {"train.py", "merge_lora.py", "eval_vllm.py", "run_s3_round.py"},
+        "post_s2": {"train.py", "train_dpo.py", "merge_lora.py", "eval_vllm.py", "eval_s1b_tools.py", "run_s3_round.py"},
     }
 
     def commands(self, stage, **changes):
