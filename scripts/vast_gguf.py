@@ -436,9 +436,9 @@ def self_destruct_command(seconds: int) -> str:
     return f"nohup sh -c {shlex.quote(loop)} > /var/log/self-destruct.log 2>&1 &"
 
 
-def create_command(offer_id: int | str, label: str, max_hours: float) -> list[str]:
+def create_command(offer_id: int | str, label: str, max_hours: float, image: str = IMAGE) -> list[str]:
     return [
-        "create", "instance", str(offer_id), "--image", IMAGE, "--disk", str(DISK_GB), "--ssh", "--direct", "--cancel-unavail",
+        "create", "instance", str(offer_id), "--image", image, "--disk", str(DISK_GB), "--ssh", "--direct", "--cancel-unavail",
         "--label", label, "--onstart-cmd", self_destruct_command(int(max_hours * 3600)),
     ]
 
@@ -550,10 +550,10 @@ def find_offers(client: str, max_dph: float) -> list[dict[str, Any]]:
     return sorted(offers, key=lambda offer: offer["dph_total"])
 
 
-def create_box(client: str, offers: Sequence[Mapping[str, Any]], label: str, max_hours: float) -> int:
+def create_box(client: str, offers: Sequence[Mapping[str, Any]], label: str, max_hours: float, image: str = IMAGE) -> int:
     for offer in offers[:5]:
         try:
-            answer = vast(client, *create_command(offer["id"], label, max_hours))
+            answer = vast(client, *create_command(offer["id"], label, max_hours, image=image))
             if answer.get("success") and answer.get("new_contract"):
                 return int(answer["new_contract"])
             print(f"offer {offer['id']} was refused", flush=True)

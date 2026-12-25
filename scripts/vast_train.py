@@ -84,6 +84,7 @@ MIN_VRAM = 24  # GB
 LEAST_VRAM = 23  # GB: what an L4 reports. Below this the training batches do not fit
 COMPUTE_CAP = 800  # the client's unit: capability 8.0 times 100. A plain 8.0 would let every card through
 CUDA_MIN = 13.0  # what the image needs of the driver
+TRAIN_IMAGE = "pytorch/pytorch:2.14.1-cuda13.0-cudnn9-runtime"  # 3.3 GB vs 13.8 GB devel; uv venv installs CUDA wheels
 RESERVE_MINUTES = 15  # for the last download, after the remote job has stopped
 MAX_FILE = 1_000_000_000  # bytes: an adapter has about a quarter of it, a merged model nine times as much
 MAX_TOTAL = 5_000_000_000
@@ -287,8 +288,9 @@ class Job:
         if not self.dry:
             for folder in (self.repo, self.work, self.out, self.root / "sources"):
                 folder.mkdir(parents=True, exist_ok=True)
-            if not shutil.which("git"):
-                self.run("sh", "-c", "apt-get update -qq && apt-get install -y -qq git")
+            apt_pkgs = [pkg for tool, pkg in (("git", "git"), ("gcc", "build-essential")) if not shutil.which(tool)]
+            if apt_pkgs:
+                self.run("sh", "-c", f"apt-get update -qq && apt-get install -y -qq {' '.join(apt_pkgs)}")
         self.run("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader")
         self.run("python3", "-c", GPU_CHECK)
         self.run("tar", "xzf", self.root / "repo.tgz", "-C", self.repo)
@@ -906,7 +908,7 @@ def rent_and_train(args: argparse.Namespace) -> int:
         box_id = None
         watchdog = vast.start_watchdog(args.vastai_bin, label, deadline, args.out_dir / "watchdog.log")
         try:
-            box_id = vast.create_box(args.vastai_bin, offers, label, args.max_hours)
+            box_id = vast.create_box(args.vastai_bin, offers, label, args.max_hours, image=TRAIN_IMAGE)
             print(f"rented instance {box_id} as {label}", flush=True)
             known_hosts = args.out_dir / "known_hosts"
             box = vast.wait_for_box(
@@ -964,7 +966,7 @@ Stage {args.stage}. Limits: ${args.max_dph:.2f} per hour, {args.max_hours} h, at
 1. Search, then keep the offers at ${args.max_dph:.2f} or less with {args.min_vram:g} GB, compute capability {COMPUTE_CAP / 100} and CUDA {args.cuda_min}:
    {show(search_command(args.min_vram, args.cuda_min))}
 2. Start the local watchdog, then rent the cheapest offer. The container destroys itself after {args.max_hours} h:
-   {show(vast.create_command("OFFER_ID", "LABEL", args.max_hours))}
+   {show(vast.create_command("OFFER_ID", "LABEL", args.max_hours, image=TRAIN_IMAGE))}
 3. Upload to {vast.REMOTE_DIR}: {", ".join(uploads)}, and the script below.
 4. Run it there. It stops by itself {RESERVE_MINUTES} minutes before the time is over. On equal scores the first candidate is taken, as here:
 
