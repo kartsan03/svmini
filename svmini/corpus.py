@@ -35,7 +35,7 @@ from svmini.constants import DEFAULT_MAX_LENGTH, RATTLE_COMMIT
 from svmini.extractor import (
     ANSWER_RULES, BARE_HOLE, BLOCK_RULES, CLOSERS, HOLE_NAMES, OPENERS, AnttFile, Declaration, ExtractedContext,
     ExtractorOptions, Message, blank_comments, build_interactive_messages, build_strict_messages,
-    build_strict_repair_messages, extract_context, has_hole, parse, states_a_fact, tokenize,
+    build_strict_repair_messages, extract_context, has_hole, parse, retrieve_error_lemmas, states_a_fact, tokenize,
 )
 from svmini.leakage import ForbiddenIndex, alpha_canonicalize_antt_signature, audit_training_records, named_declarations
 from svmini.library import Libraries, is_trivial, needs_what_is_below, provable, standalone_project
@@ -583,13 +583,17 @@ class Task:
             self.key, self.source.text[: self.hole.start], "\n", self.source.project, self.valid_term, CHECK_TIMEOUT
         )
 
+    @property
+    def prompt_source(self) -> tuple[str, str]:
+        """What a prompt may read, and its hole. That has a name of its own, since the masked bodies above are holes as well."""
+        return self.source.masked[: self.hole.start] + "?here", "?here"
+
     def context(self, seed: int) -> ExtractedContext:
         """What the prompt shows. Its size varies, so that the model meets both long files and short ones."""
         tokens = (4096, 4096, 2560, 2560, 1536)[pick(seed, f"budget:{self.key}", 5)]
         examples = (5, 5, 3, 1)[pick(seed, f"examples:{self.key}", 4)]
         options = ExtractorOptions(max_tokens=tokens, max_examples=examples, min_examples=min(3, examples))
-        # Its own name, since the masked bodies above are holes as well.
-        return extract_context(self.source.masked[: self.hole.start] + "?here", "?here", options)
+        return extract_context(*self.prompt_source, options)
 
 
 def named_implicits(term: str) -> int:
@@ -905,6 +909,15 @@ def break_and_repair(checker: AnttChecker, task: Task, start: int) -> Repair | N
     return None
 
 
+def repair_conversation(task: Task, found: Repair, seed: int) -> list[Message]:
+    """The retry as the evaluator asks for it, with the same lemmas for the error, and the accepted answer. The mistake is not learnt."""
+    first = build_strict_messages(task.context(seed))
+    lemmas = retrieve_error_lemmas(*task.prompt_source, first[-1]["content"], found.log)
+    messages = build_strict_repair_messages(first, found.mutant.term, found.log, lemmas)
+    messages[2] |= {"supervise": False}
+    return [*messages, {"role": "assistant", "content": task.answer}]
+
+
 # ---- the build
 
 
@@ -1194,9 +1207,7 @@ class CorpusBuilder:
             if found is None or not self._new(task):
                 continue
             self.build.checks["refusals_captured"] += 1
-            messages = build_strict_repair_messages(build_strict_messages(task.context(self.seed)), found.mutant.term, found.log)
-            messages[2] |= {"supervise": False}
-            messages.append({"role": "assistant", "content": task.answer})
+            messages = repair_conversation(task, found, self.seed)
             kept += self.accept(
                 self._record(task, "error_fix", "repair", "strict", messages, "hole") | {"mistake": found.mutant.kind}
             )

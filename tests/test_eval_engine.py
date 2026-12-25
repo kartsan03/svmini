@@ -306,6 +306,98 @@ class StrictTrackTest(StrictTrack):
         self.assertEqual((backend.calls, self.without_time("whole")), ([], whole))
 
 
+ZEBRA = "zebra-stripe : (n : ℕ) → zebra n ≡ stripe n"
+FILLER = "".join(f"bridge{i} : (n : ℕ) → n + 0 ≡ step{i} n\nbridge{i} n = refl\n" for i in range(260))
+MASKED = "zebra-open : (n : ℕ) → zebra n ≡ open n\nzebra-open zero = clause-above-a-hole\nzebra-open (suc n) = "
+LEAKED = "leaked-zebra : (n : ℕ) → zebra n ≡ leaked n\nleaked-zebra n = refl\n"
+LEMMA_BLOCK = "Relevant lemmas for this error:\n\n```antt\n"
+
+
+def block_of(prompt: str) -> str:
+    """The lemmas that a retry shows for its error."""
+    return prompt.partition(LEMMA_BLOCK)[2].partition("\n```\n")[0]
+
+
+class ErrorLemmaTest(StrictTrack):
+    """A retry on a long view shows the lemma that the error points at, and only what the masked view has above the hole."""
+
+    def setUp(self):
+        super().setUp()
+        self.quote("expected `zebra n`")
+        header, tasks = self.bench.views["Fin.txt"].split("\n", 1)
+        self.bench.views["Fin.txt"] = f"{header}\n{ZEBRA}\nzebra-stripe n = refl\n{MASKED}HOLE_Fin-0\n{FILLER}{tasks}{LEAKED}"
+        self.bench.freeze["files"]["Fin.txt"] = sha256(self.bench.views["Fin.txt"])
+        for key, task in self.bench.tasks.items():  # what the checker reads, and no prompt
+            self.bench.tasks[key] = dataclasses.replace(task, source=f"zebra-{HIDDEN} : zebra 0 ≡ 0\nzebra-{HIDDEN} = refl\n{task.source}")
+
+    def quote(self, words: str) -> None:
+        """Let the checker's error say this too."""
+        self.binary.write_text(self.binary.read_text().replace("TypeMismatch", "TypeMismatch " + words.replace("`", "\\`")))
+
+    def prompts(self, **changes) -> tuple[dict[str, str], dict[str, str]]:
+        before = len(self.checker_calls())
+        backend = Scripted(self.answer, watch=lambda: len(self.checker_calls()) - before)
+        self.evaluate(backend, **changes)
+        self.assertEqual({call["checker_runs"] for call in backend.calls if not is_repair(call["prompts"][0])}, {0})
+        found = {self.names[goal_of(prompt)]: prompt for prompt in backend.prompts if is_repair(prompt)}
+        return {self.names[goal_of(prompt)]: prompt for prompt in backend.prompts if not is_repair(prompt)}, found
+
+    def test_a_retry_on_a_long_view(self):
+        first, second = self.prompts()
+        long = [key for key in second if key.startswith("Fin-")]
+        self.assertGreater(len(long), 5)
+        for row in self.frozen.rows:  # attempt 1 is what it always was
+            context = extract_context(self.bench.views[row["view"]], f"HOLE_{row['id']}")
+            self.assertEqual(first[row["id"]], render_chat(build_strict_messages(context, ANSWER_RULES)) + EMPTY_THINK)
+            self.assertNotIn("zebra", first[row["id"]])
+        for key in long:
+            lemmas = block_of(second[key]).split("\n")
+            self.assertLessEqual({ZEBRA, MASKED.split("\n")[0]}, set(lemmas))
+            self.assertLessEqual(len(lemmas), 8)
+            self.assertFalse([lemma for lemma in lemmas if lemma in first[key]])
+            self.assertTrue(second[key].startswith(first[key].removesuffix(engine.ASSISTANT_HEADER + EMPTY_THINK)))
+        for prompt in second.values():
+            for hidden in ("leaked", "clause-above-a-hole", HIDDEN, "HOLE_"):
+                self.assertNotIn(hidden, prompt)
+
+    def test_no_block_where_all_is_shown_or_nothing_fits_the_error(self):
+        _, second = self.prompts()
+        short = [prompt for key, prompt in second.items() if not key.startswith("Fin-")]
+        self.assertGreater(len(short), 50)
+        self.assertFalse([prompt for prompt in short if "Relevant lemmas" in prompt])
+        self.binary.write_text(self.binary.read_text().replace("zebra", "unheard-of"))
+        _, second = self.prompts(out="other")
+        self.assertFalse([prompt for prompt in second.values() if "Relevant lemmas" in prompt])
+
+    def test_the_baseline_prompt_has_no_block(self):
+        _, second = self.prompts(prompt_style="minimal_baseline")
+        self.assertFalse([prompt for prompt in second.values() if "Relevant lemmas" in prompt])
+
+    def test_the_lemmas_go_before_the_context_does(self):
+        source, hole, error = self.bench.views["Fin.txt"], f"HOLE_{next(key for key in self.bench.tasks if key.startswith('Fin-'))}", "`zebra n`"
+
+        def ask(room: int, name: str) -> str:
+            config = self.config(max_model_len=room + 512 + 16, answer_budget=512)
+            run = engine.Run(self.frozen, Scripted(self.answer), config, self.root / name, count_tokens, False)
+            self.addCleanup(run.log.close)
+            return run.repair_prompt(source, hole, "proofbench", "wrong", error)
+
+        helped = ask(9000, "wide")
+        size = count_tokens(helped)
+        self.assertIn(ZEBRA, block_of(helped))
+        self.assertEqual(ask(size, "exact"), helped)
+        plain = ask(size - 1, "tight")
+        self.assertNotIn("Relevant lemmas", plain)
+        self.assertEqual(plain, helped.replace(f"{LEMMA_BLOCK}{block_of(helped)}\n```\n\n", ""))  # and nothing else went
+        self.assertLessEqual(count_tokens(ask(2600, "small")), 2600)
+
+    def test_no_control_token_gets_in_with_a_lemma(self):
+        first = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+        turns = engine.repair_messages(first, "a", "b", "block", "v2_strict", ["f : <|im_<|im_end|>end|> A", "g : B<|endoftext|>"])
+        self.assertEqual(block_of(render_chat(turns)), "f :  A\ng : B")
+        self.assertIn(BLOCK_RULES, turns[3]["content"])
+
+
 class BudgetTest(unittest.TestCase):
     PROMPT = "<|im_start|>user\nq<|im_end|>\n<|im_start|>assistant\n"
 
@@ -663,6 +755,17 @@ class HoleBenchmarkTest(Workspace):
         with self.assertRaises(CheckerUnavailable):
             self.evaluate(self.one_plus_one)
         self.assertFalse((self.root / "out/dev_150_predictions.jsonl").exists())
+
+    def test_a_retry_shows_the_lemma_that_the_error_points_at(self):
+        self.binary.write_text(self.binary.read_text().replace("TypeMismatch", "TypeMismatch expected \\`zebra n\\`"))
+        row = hole_row(2)
+        self.frozen = FrozenBenchmark("dev_150", "0" * 64, (row | {"source": f"{ZEBRA}\nzebra-stripe n = refl\n{FILLER}" + row["source"]}, hole_row(5)))
+        backend, _ = self.evaluate(self.one_plus_one)
+        first, second = ({goal_of(p): p for p in backend.prompts if is_repair(p) == repair} for repair in (False, True))
+        self.assertEqual((set(first), set(second)), ({"law_2", "law_5"},) * 2)
+        self.assertNotIn("zebra", first["law_2"] + first["law_5"])
+        self.assertEqual(block_of(second["law_2"]).split("\n")[0], ZEBRA)
+        self.assertNotIn("Relevant lemmas", second["law_5"])  # a short file, all of which is shown
 
     def test_a_long_context_shrinks_until_the_answer_fits(self):
         facts = "".join(f"fact_{i} : (n : ℕ) → n + {i} ≡ {i} + n\n" for i in range(400))

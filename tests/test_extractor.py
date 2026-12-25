@@ -10,7 +10,7 @@ from support import load_bench, needs_sources, sources
 from svmini.extractor import (
     ANTT_GUIDE, BLOCK_RULES, HOLE_NAMES, MAX_FEEDBACK_CHARS, ExtractorOptions, blank_comments, build_interactive_messages,
     build_strict_messages, build_strict_repair_messages, cut_at_hole, estimate_tokens, extract_context,
-    format_strict_repair_message, has_hole, parse, states_a_fact,
+    format_strict_repair_message, has_hole, parse, retrieve_error_lemmas, states_a_fact,
 )
 
 FILE = """\
@@ -311,6 +311,66 @@ class PromptTest(unittest.TestCase):
         text = build_strict_messages(self.context, BLOCK_RULES)[1]["content"]
         self.assertIn("several lines", text)
         self.assertNotIn("One line", text)
+
+
+class ErrorLemmaTest(unittest.TestCase):
+    """What a refusal adds to the retry, on a file that is too long for the prompt."""
+
+    ZEBRA = "zebra-stripe : (n : ℕ) → zebra n ≡ stripe n"
+    OPEN = "zebra-open : (n : ℕ) → zebra n ≡ open n"
+    SOURCE = (
+        f"{ZEBRA}\nzebra-stripe n = proof-of-zebra n\n\n"
+        f"{OPEN}\nzebra-open zero = clause-above-a-hole\nzebra-open (suc n) = HOLE_Nat-1\n\n"
+        + "".join(f"bridge{i} : (n : ℕ) → f n ≡ step{i} n\nbridge{i} n = refl\n\n" for i in range(300))
+        + "law : (n : ℕ) → f n ≡ g n\nlaw n = HOLE_Nat-2\n\n"
+        "leaked-zebra : (n : ℕ) → zebra n ≡ leaked n\nleaked-zebra n = refl\n"
+    )
+    ERROR = "src/Lib.antt:9:9: TypeMismatch: expected `zebra n`, but this has type `f n`"
+
+    def setUp(self):
+        self.first = build_strict_messages(extract_context(self.SOURCE, "HOLE_Nat-2", ExtractorOptions(max_tokens=2048)))
+        self.shown = self.first[1]["content"]
+
+    def retrieve(self, error: str, shown: str | None = None, **limits) -> list[str]:
+        return retrieve_error_lemmas(self.SOURCE, "HOLE_Nat-2", self.shown if shown is None else shown, error, **limits)
+
+    def test_the_lemma_that_the_first_prompt_left_out(self):
+        self.assertNotIn("zebra", self.shown)
+        for error in (self.ERROR, "`zebra_stripe` is not in scope"):
+            found = self.retrieve(error)
+            self.assertLessEqual({self.ZEBRA, self.OPEN}, set(found))
+            self.assertFalse([lemma for lemma in found if lemma in self.shown])
+
+    def test_nothing_below_the_hole_and_no_proof(self):
+        found = "\n".join(self.retrieve(self.ERROR + " `leaked` `leaked-zebra` `clause-above-a-hole` `proof-of-zebra`"))
+        self.assertIn(self.OPEN, found)
+        for hidden in ("leaked", "clause-above-a-hole", "HOLE", "proof-of-zebra"):
+            self.assertNotIn(hidden, found)
+        above = self.SOURCE[: self.SOURCE.index("HOLE_Nat-2")] + "HOLE_Nat-2"
+        self.assertEqual(self.retrieve(self.ERROR), retrieve_error_lemmas(above, "HOLE_Nat-2", self.shown, self.ERROR))
+
+    def test_nothing_that_is_shown_and_nothing_without_a_telling_word(self):
+        self.assertEqual(self.retrieve(self.ERROR, shown=self.SOURCE), [])
+        for error in ("", "status: invalid_term", "expected `unheard-of`", "x" * MAX_FEEDBACK_CHARS + self.ERROR):
+            self.assertEqual(self.retrieve(error), [], error[:40])
+
+    def test_the_limits(self):
+        error = " ".join(f"`step{i}`" for i in range(300))
+        self.assertEqual(len(self.retrieve(error, shown="")), 8)
+        self.assertEqual(len(self.retrieve(error, shown="", max_lemmas=3)), 3)
+        few = self.retrieve(error, shown="", max_tokens=80)
+        self.assertTrue(few)
+        self.assertLessEqual(estimate_tokens("\n".join(few)), 80)
+
+    def test_the_retry_shows_them_in_the_block_of_the_prover(self):
+        lemmas = self.retrieve(self.ERROR)
+        plain = build_strict_repair_messages(self.first, "refl", self.ERROR)
+        helped = build_strict_repair_messages(self.first, "refl", self.ERROR, lemmas)
+        self.assertEqual(helped[:3], plain[:3])
+        self.assertEqual(helped[3]["content"], format_strict_repair_message(self.ERROR, lemmas))
+        self.assertIn("Relevant lemmas for this error:\n\n```antt\n" + "\n".join(lemmas) + "\n```\n", helped[3]["content"])
+        self.assertEqual(plain, build_strict_repair_messages(self.first, "refl", self.ERROR, []))
+        self.assertNotIn("Relevant lemmas", plain[3]["content"])
 
 
 @needs_sources

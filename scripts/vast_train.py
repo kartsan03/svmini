@@ -4,6 +4,11 @@
     python3 scripts/vast_train.py --stage s2_sft --antt-gz antt.gz --train-s1 train_s1.jsonl --out-dir OUT
     python3 scripts/vast_train.py --stage s3_round --antt-gz antt.gz --train-s1 train_s1.jsonl --s3-pool s3_pool.jsonl \
         --resume-adapter EARLIER_OUT/adapters/s2_ep2 --out-dir OUT
+    python3 scripts/vast_train.py --stage dpo --antt-gz antt.gz --pairs-file round_3_dpo_pairs.jsonl \
+        --resume-adapter EARLIER_OUT/adapters/s3_r3 --out-dir OUT
+    python3 scripts/vast_train.py --stage eval_final --antt-gz antt.gz --resume-adapter EARLIER_OUT/adapters/dpo --model-label v2 \
+        --thinking-mode think --think-budget 256 --out-dir OUT
+    python3 scripts/vast_train.py --stage eval_s1b --s1b-adapter EARLIER_OUT/adapters/s1b_mask_fix --v1-test-split test.jsonl --out-dir OUT
     python3 scripts/vast_train.py --stage all --emit-remote-script run_stage.py
 
 The first form prints the search, every command and the remote script, and touches no network. The last one writes the remote
@@ -13,7 +18,13 @@ script alone, which runs in any folder that holds the uploads, on Linux with Pyt
     s2_sft           training on S1, FP32 merges of both epochs, then the choice of epoch and thinking mode on dev_150 alone
     s1b              the first version's training with the fixed mask, and dev_150
     s3_round         self-training from `--resume-adapter`, one round unless `--s3-rounds` says more
+    dpo              one preference round from `--resume-adapter`, kept only if dev_150 gets strictly better
+    eval_final       the chosen model once on all five frozen benchmarks, from `--resume-adapter` or `--merged-dir`
+    eval_s1b         the 40 frozen tool tasks for `--s1b-adapter` and for the first version, and the file for `--s1b-json`
     all              s2_sft, s1b, eval_baselines and up to three rounds of S3, as far as the time goes
+
+The adapter of the first version comes from Hugging Face, at a pinned revision, unless `--v1-adapter` names a local folder or
+`--skip-v1` leaves this version out. A merged folder has nine gigabytes to upload, an adapter less than one.
 
 The rental is that of vast_gguf.py: no offer above $0.35 per hour, no rental that could cost more than $2.00 with its traffic,
 destruction in a `finally` that two listings must confirm, a detached watchdog here, and a timer on the machine itself. Offers
@@ -83,6 +94,9 @@ STAGES = {
     "s2_sft": ("s2_sft",),
     "s1b": ("s1b",),
     "s3_round": ("s3",),
+    "dpo": ("dpo",),
+    "eval_final": ("eval_final",),
+    "eval_s1b": ("eval_s1b",),
     "all": ("s2_sft", "s1b", "eval_baselines", "s3"),
 }
 SOURCES = {
@@ -94,6 +108,12 @@ PACKAGES = (  # one environment for all stages. vLLM brings the PyTorch that it 
     "vllm==0.35.0", "transformers==5.24.1", "flash-linear-attention==0.6.2", "peft==0.22.0", "accelerate==1.16.0",
 )
 HOLES = "proofbench_strict,dev_150,rat_sdk"
+ALL_FIVE = f"{HOLES},lean_50,rattlebench_1000"
+V1_STAGES = {"eval_baselines", "eval_s1b"}  # those that run the first version
+V1_HF_REPO = "n3f0r228/SVMini-4B"
+V1_HF_REVISION = "80376b9b835877090fb926f66c9fa45aa87d45da"  # a later upload there must not become the first version
+V1_SUBFOLDER = "adapter"
+V1_TEST = "v1_test.jsonl"
 ROUND_RATES = (5e-5, 3e-5, 2e-5)  # learning rates of the S3 rounds; the last one stays
 ROUND_MINUTES = 45  # with less time than this no round of S3 begins
 RULE_SAYS_STOP = 3  # exit code of run_s3_round.py
@@ -109,6 +129,9 @@ print(torch.cuda.get_device_name(), torch.cuda.get_device_capability(), torch.cu
 STACK_CHECK = """\
 import fla, peft, torch, transformers, vllm
 print("torch", torch.__version__, "transformers", transformers.__version__, "vllm", vllm.__version__)"""
+FETCH = """\
+import huggingface_hub as hub, sys
+hub.snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3], allow_patterns=sys.argv[4:] or None)"""
 # merge_lora.py takes the layout of the second version only. The first one has fewer pairs and the same alpha / r.
 MERGE_V1_LAYOUT = """\
 import functools, sys
@@ -153,11 +176,12 @@ class Job:
         self.begin = time.time()
         self.end = self.begin + seconds
         self.repo, self.work, self.out, self.base = root / "repo", root / "work", root / "out", root / "base_model"
+        self.uploaded = root / "merged_model" if settings.get("merged") else None  # it brings its own tokenizer
         sources = root / "sources"
         self.env = {
             **os.environ, "SVMINI_RATTLE_DIR": str(sources / "rattle"), "SVMINI_PROOFBENCH_DIR": str(sources / "proofbench"),
             "SVMINI_RAT_SDK_DIR": str(sources / "rat-sdk"), "SVMINI_ANTT_BIN": str(root / "antt"),
-            "SVMINI_TOKENIZER_PATH": str(self.base), "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+            "SVMINI_TOKENIZER_PATH": str(self.uploaded or self.base), "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
             "PIP_BREAK_SYSTEM_PACKAGES": "1", "PYTHONUNBUFFERED": "1",
         }
         self.best: dict[str, Any] | None = None
@@ -237,7 +261,7 @@ class Job:
     def save_best(self) -> None:
         """The state of S3 travels with the best adapter, so that a later rental can go on from its folder."""
         best = self.best
-        state = {key: best[key] for key in ("label", "thinking", "budget", "passed")}
+        state = {key: best[key] for key in ("label", "thinking", "budget", "passed", "total")}
         self.publish_json(f"adapters/{best['name']}/{HISTORY}", state | {"dev_150": self.history})
         self.progress["best"] = state | {"adapter": f"adapters/{best['name']}"}
         self.save_progress()
@@ -250,9 +274,9 @@ class Job:
             if weights:
                 self.publish(weights[-1].parent, f"adapters/unfinished_{name}")
 
-    def drop(self, merged: Path) -> None:
+    def drop(self, merged: Path | None) -> None:
         """Merged weights go as soon as nothing needs them: nine gigabytes each, on a disk of eighty."""
-        if not self.dry:
+        if merged and not self.dry:
             shutil.rmtree(merged, ignore_errors=True)
 
     # -- steps
@@ -267,10 +291,12 @@ class Job:
         self.run("nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader")
         self.run("python3", "-c", GPU_CHECK)
         self.run("tar", "xzf", self.root / "repo.tgz", "-C", self.repo)
-        antt = shlex.quote(str(self.root / "antt"))
-        self.run("sh", "-c", f"gunzip -c {antt}.gz > {antt} && chmod +x {antt} && {antt} --version")
+        proofs = self.settings["stage"] != "eval_s1b"  # the tool tasks need neither AnTT nor the sources
+        if proofs:
+            antt = shlex.quote(str(self.root / "antt"))
+            self.run("sh", "-c", f"gunzip -c {antt}.gz > {antt} && chmod +x {antt} && {antt} --version")
         self.run("sha256sum", "-c", "benchmarks/FROZEN_BENCHMARKS.sha256")
-        for name, (url, commit) in SOURCES.items():
+        for name, (url, commit) in SOURCES.items() if proofs else ():
             folder = self.root / "sources" / name
             self.run("git", "clone", "-q", "--filter=blob:none", "--no-checkout", url, folder)
             self.run("git", "-C", folder, "checkout", "-q", commit)
@@ -281,8 +307,17 @@ class Job:
         freeze = self.work / "pip_freeze.txt"
         self.run("sh", "-c", f"python3 -m pip freeze > {shlex.quote(str(freeze))}")
         self.publish(freeze, "reports/pip_freeze.txt")
-        fetch = "import huggingface_hub as hub, sys; hub.snapshot_download(sys.argv[1], revision=sys.argv[2], local_dir=sys.argv[3])"
-        self.run("python3", "-c", fetch, BASE_MODEL_ID, BASE_MODEL_REVISION, self.base)
+        if not self.uploaded:
+            self.run("python3", "-c", FETCH, BASE_MODEL_ID, BASE_MODEL_REVISION, self.base)
+
+    def fetch_v1(self) -> Path | None:
+        """The adapter of the first version: uploaded, or from Hugging Face. None if it is left out."""
+        source = self.settings["v1"]
+        if source in ("", "upload"):
+            return self.root / "v1_adapter" if source else None
+        repo, _, revision = source.partition("@")
+        self.run("python3", "-c", FETCH, repo, revision, self.root / "v1_hf", f"{V1_SUBFOLDER}/*")
+        return self.root / "v1_hf" / V1_SUBFOLDER
 
     def train(self, name: str, config: str, data: str, adapters: Mapping[str, str], resume: Path | None = None) -> Path:
         folder = self.work / name
@@ -331,7 +366,7 @@ class Job:
         self.progress["dev_150"][label] = final = summary["scores"]["final"]
         return {
             "name": name, "label": label, "adapter": adapter, "merged": merged, "thinking": thinking, "budget": budget,
-            "passed": final["passed"], "summary": summary,
+            "passed": final["passed"], "total": final["total"], "summary": summary,
         }
 
     # -- stages
@@ -339,11 +374,12 @@ class Job:
     def eval_baselines(self) -> None:
         def all_five(label: str, model: Path) -> None:
             self.attempt(self.evaluate, label, model, f"{HOLES},lean_50")
-            self.attempt(self.evaluate, label, model, "rattlebench_1000", repair=0)
+            self.attempt(self.evaluate, label, model, "rattlebench_1000", repair=1)
 
+        v1 = self.attempt(self.fetch_v1)  # first, so that a missing one shows before hours of evaluation
         all_five("base_qwen35_4b", self.base)
-        if self.settings["v1"]:
-            merged = self.merge(self.root / "v1_adapter", "v1", first_version=True)
+        if v1:
+            merged = self.merge(v1, "v1", first_version=True)
             all_five("v1_v2prompt", merged)
             # Its own kind of prompt as well: the first version must not look worse for a prompt that it never saw.
             self.attempt(self.evaluate, "v1_minimal", merged, HOLES, style="minimal_baseline")
@@ -385,13 +421,15 @@ class Job:
         """The adapter of an earlier rental with its history, or any adapter, which then gets its first score here."""
         adapter = self.root / "resume_adapter"
         self.publish(adapter, "adapters/start")
-        merged = self.merge(adapter, "start")
-        if not self.dry and (adapter / HISTORY).is_file():
+        known = not self.dry and (adapter / HISTORY).is_file()
+        # S3 samples from the merged model. DPO needs it for a missing score only.
+        merged = None if known and self.settings["stage"] == "dpo" else self.merge(adapter, "start")
+        if known:
             state = json.loads((adapter / HISTORY).read_text(encoding="utf-8"))
             self.history = state.pop("dev_150")
             self.best = state | {"name": "start", "adapter": adapter, "merged": merged}
         else:
-            self.best = self.dev_150("start", adapter, merged)
+            self.best = self.dev_150("start", adapter, merged, self.settings["thinking"], self.settings["budget"])
             self.history = [self.best["summary"]]
         self.save_best()
 
@@ -449,10 +487,69 @@ class Job:
         self.save_best()
         return True
 
+    def dpo(self) -> None:
+        """One preference round against the adapter that wrote the answers. dev_150 alone decides whether it stays."""
+        self.start_from_upload()
+        old, folder = self.best, self.work / "dpo"
+        self.drop(old["merged"])
+        self.unfinished = ("dpo", folder)
+        self.run(
+            "python3", "scripts/train_dpo.py", "--pairs-file", self.root / "dpo_pairs.jsonl", "--resume-adapter", old["adapter"],
+            "--reference", "start", "--objective", "dpo", "--lr", "5e-6", "--backend", "hf", "--out-dir", folder,
+        )
+        self.publish(folder / "dpo-report.json", "reports/dpo-report.json")
+        self.publish(folder / "adapter", "adapters/dpo")
+        self.unfinished = None
+        # In the mode of the earlier score: a second mode would be a second chance.
+        new = self.dev_150("dpo", folder / "adapter", self.merge(folder / "adapter", "dpo"), old["thinking"], old["budget"])
+        self.drop(new["merged"])
+        # The rule of svmini.self_train.keep_dpo, in whole numbers: the share itself must grow.
+        kept = new["passed"] * old["total"] > old["passed"] * new["total"]
+        ei, dpo = ({key: one[key] for key in ("passed", "total")} for one in (old, new))
+        if self.dry:
+            print("keep_dpo: the new adapter stays only if dev_150_dpo > dev_150_ei")
+        else:
+            verdict = "kept" if kept else "refused, the adapter from before stays"
+            print(f"keep_dpo: dev_150 {ei['passed']}/{ei['total']} -> {dpo['passed']}/{dpo['total']}: {verdict}", flush=True)
+        self.progress["keep_dpo"] = {"dev_150_ei": ei, "dev_150_dpo": dpo, "kept": kept}
+        self.best = new if kept else old
+        self.save_best()
+
+    def eval_final(self) -> None:
+        """The chosen model, once, on everything. Nothing may be chosen by these scores."""
+        label = self.settings["label"]
+        merged = self.uploaded or self.merge(self.root / "resume_adapter", label)
+        self.evaluate(label, merged, ALL_FIVE, thinking=self.settings["thinking"], budget=self.settings["budget"])
+
+    def eval_s1b(self) -> None:
+        """The tool tasks with the fixed mask and with the buggy one, both from FP16 weights, so that only the training differs."""
+
+        def tool_tasks(label: str, adapter: Path) -> Path:
+            merged, folder = self.merge(adapter, label, first_version=True), self.work / "tools" / label
+            try:
+                self.run(
+                    "python3", "scripts/eval_s1b_tools.py", "--test-split", self.root / V1_TEST, "--backend", "vllm", "--model", merged,
+                    "--model-label", label, "--out-dir", folder,
+                )
+            finally:
+                self.publish(folder, f"reports/tools_{label}")
+            self.drop(merged)
+            return folder / "tool_use_result.json"
+
+        fixed = tool_tasks("s1b_fixed_mask", self.root / "s1b_adapter")
+        if v1 := self.fetch_v1():
+            buggy, combined = tool_tasks("v1_buggy_mask", v1), self.work / "s1b.json"
+            self.run(
+                "python3", "scripts/eval_s1b_tools.py", "--combine-buggy", buggy, "--combine-fixed", fixed, "--out-s1b-json", combined,
+            )
+            self.publish(combined, "reports/s1b.json")
+
     def work_through(self) -> None:
         for stage in STAGES[self.settings["stage"]]:
             print(f"=== {stage}", flush=True)
             self.attempt(getattr(self, stage))
+        if self.settings["stage"] == "eval_s1b":
+            return  # none of the frozen benchmarks was run
         scores = self.work / "scores.json", self.work / "scores.md"
         self.attempt(
             self.run, "python3", "scripts/recompute_scores.py", self.work / "eval", "--json-out", scores[0], "--markdown-out", scores[1],
@@ -504,8 +601,9 @@ import traceback
 from typing import Any
 """
 REMOTE_CONSTANTS = (
-    "BASE_MODEL_ID", "BASE_MODEL_REVISION", "MANIFEST", "STAGES", "SOURCES", "PACKAGES", "HOLES", "ROUND_RATES", "ROUND_MINUTES",
-    "RULE_SAYS_STOP", "OUT_OF_TIME", "HISTORY", "GPU_CHECK", "STACK_CHECK", "MERGE_V1_LAYOUT",
+    "BASE_MODEL_ID", "BASE_MODEL_REVISION", "MANIFEST", "STAGES", "SOURCES", "PACKAGES", "HOLES", "ALL_FIVE", "ROUND_RATES",
+    "ROUND_MINUTES", "RULE_SAYS_STOP", "OUT_OF_TIME", "HISTORY", "V1_SUBFOLDER", "V1_TEST", "GPU_CHECK", "STACK_CHECK", "FETCH",
+    "MERGE_V1_LAYOUT",
 )
 REMOTE_PARTS = (StepFailed, OutOfTime, sha256_file, is_compact, Job, remote_main)
 
@@ -593,6 +691,8 @@ def find_offers(args: argparse.Namespace) -> list[dict[str, Any]]:
 def inputs_of(args: argparse.Namespace) -> dict[str, Path | None]:
     """The files that the stage needs, by their names on the machine."""
     stages = STAGES[args.stage]
+    if args.stage == "eval_s1b":
+        return {V1_TEST: args.v1_test_split}
     needed = {"antt.gz": args.antt_gz}
     if "s2_sft" in stages or "s3" in stages:
         needed["train_s1.jsonl"] = args.train_s1
@@ -600,32 +700,58 @@ def inputs_of(args: argparse.Namespace) -> dict[str, Path | None]:
         needed["train_s1b.jsonl"] = args.train_s1b
     if "s3" in stages:
         needed["s3_pool.jsonl"] = args.s3_pool
+    if "dpo" in stages:
+        needed["dpo_pairs.jsonl"] = args.pairs_file
     return needed
+
+
+def v1_source(args: argparse.Namespace) -> str:
+    """Where the first version comes from: `upload`, or REPO@REVISION on Hugging Face. Empty if the stage goes without it."""
+    if args.skip_v1 or not V1_STAGES & set(STAGES[args.stage]):
+        return ""
+    if args.v1_adapter:
+        return "upload"
+    repo, _, revision = args.v1_hf_repo.partition("@")
+    return f"{repo}@{revision or (V1_HF_REVISION if repo == V1_HF_REPO else 'main')}"
 
 
 def settings_of(args: argparse.Namespace, commit: str = "HEAD") -> dict[str, Any]:
     return {
-        "stage": args.stage, "rounds": args.s3_rounds or (3 if args.stage == "all" else 1), "v1": not args.skip_v1,
-        "resume": args.resume_adapter is not None, "data": [name for name in inputs_of(args) if name.endswith(".jsonl")],
+        "stage": args.stage, "rounds": args.s3_rounds or (3 if args.stage == "all" else 1), "v1": v1_source(args),
+        "resume": args.resume_adapter is not None, "merged": args.merged_dir is not None, "label": args.model_label or "final",
+        "thinking": args.thinking_mode or "none", "budget": args.think_budget or 256,
+        "data": [name for name in inputs_of(args) if name.endswith(".jsonl") and name != V1_TEST],  # what is trained on
         "seconds": args.max_hours * 3600 - RESERVE_MINUTES * 60, "repo_commit": commit,
     }
 
 
 def check_inputs(args: argparse.Namespace) -> None:
     """All that can be wrong before anything is rented."""
-    flags = {"antt.gz": "--antt-gz", "train_s1.jsonl": "--train-s1", "train_s1b.jsonl": "--train-s1b", "s3_pool.jsonl": "--s3-pool"}
+    flags = {
+        "antt.gz": "--antt-gz", "train_s1.jsonl": "--train-s1", "train_s1b.jsonl": "--train-s1b", "s3_pool.jsonl": "--s3-pool",
+        "dpo_pairs.jsonl": "--pairs-file", V1_TEST: "--v1-test-split",
+    }
     for name, path in inputs_of(args).items():
         if path is None or not path.is_file() or not path.stat().st_size:
             raise ValueError(f"the stage {args.stage} needs {flags[name]}, found {path}")
-    with open(args.antt_gz, "rb") as handle:
-        if handle.read(2) != b"\x1f\x8b":
-            raise ValueError("--antt-gz is not a gzip file")
+    if args.stage == "eval_s1b":
+        from eval_s1b_tools import load_tasks
+
+        load_tasks(args.v1_test_split)  # it compares the hash of the frozen split
+    else:
+        with open(args.antt_gz, "rb") as handle:
+            if handle.read(2) != b"\x1f\x8b":
+                raise ValueError("--antt-gz is not a gzip file")
     if args.out_dir is None or (args.out_dir.exists() and (not args.out_dir.is_dir() or any(args.out_dir.iterdir()))):
         raise ValueError(f"--out-dir must be a new or an empty folder, found {args.out_dir}")
     if args.resume_adapter:
         verify_adapter_safetensors(args.resume_adapter, V2_FULL).raise_if_failed()
-    if args.v1_adapter:
-        verify_adapter_safetensors(args.v1_adapter, V1_ABLATION).raise_if_failed()
+        if args.stage == "dpo" and args.thinking_mode and (args.resume_adapter / HISTORY).is_file():
+            raise ValueError(f"the adapter carries {HISTORY}, which names the thinking mode: leave --thinking-mode out")
+    for adapter in filter(None, (args.v1_adapter, args.s1b_adapter)):
+        verify_adapter_safetensors(adapter, V1_ABLATION).raise_if_failed()
+    if args.merged_dir:
+        vast.verify_merged_dir(args.merged_dir)
     if not shutil.which(args.vastai_bin):
         raise ValueError("the Vast client is missing, see --vastai-bin")
 
@@ -650,15 +776,22 @@ def pack_adapter(source: Path, target: Path) -> None:
                 archive.add(source / name, name)
 
 
+def adapters_of(args: argparse.Namespace) -> dict[str, Path]:
+    """The adapters to upload, by the names of their folders on the machine."""
+    given = {"resume_adapter": args.resume_adapter, "v1_adapter": args.v1_adapter, "s1b_adapter": args.s1b_adapter}
+    return {name: path for name, path in given.items() if path}
+
+
 def pack(args: argparse.Namespace, folder: Path) -> dict[str, Path]:
     """Every upload by its name on the machine."""
     files = {name: path for name, path in inputs_of(args).items() if path}
     files["repo.tgz"] = folder / "repo.tgz"
     settings = settings_of(args, pack_repo(files["repo.tgz"]))
-    for name, source in (("resume_adapter", args.resume_adapter), ("v1_adapter", args.v1_adapter)):
-        if source:
-            files[f"{name}.tgz"] = folder / f"{name}.tgz"
-            pack_adapter(source, files[f"{name}.tgz"])
+    for name, source in adapters_of(args).items():
+        files[f"{name}.tgz"] = folder / f"{name}.tgz"
+        pack_adapter(source, files[f"{name}.tgz"])
+    if args.merged_dir:
+        files |= {f"merged_model/{path.name}": path for path in sorted(args.merged_dir.iterdir()) if path.is_file()}
     files["run_stage.py"] = folder / "run_stage.py"
     files["run_stage.py"].write_text(remote_script(settings), encoding="utf-8")
     return files
@@ -698,7 +831,7 @@ def fetch(box: Box, listing: str, out_dir: Path, have: dict[str, str]) -> None:
 def train_on_box(box: Box, args: argparse.Namespace, uploads: Mapping[str, Path]) -> int:
     """Upload, start, follow the log, and fetch each result as soon as it is there. Returns the exit code of the job."""
     remote = vast.REMOTE_DIR
-    box.output(f"mkdir -p {remote}")
+    box.output("mkdir -p " + " ".join(sorted({str(PurePosixPath(remote, name).parent) for name in uploads})))
     for name, path in uploads.items():
         print(f"upload {name} ({path.stat().st_size / 1e6:.1f} MB)", flush=True)
         box.push(path, f"{remote}/{name}")
@@ -784,19 +917,37 @@ def rent_and_train(args: argparse.Namespace) -> int:
                 print(f"rented for {hours:.2f} h, at most ${hours * args.max_dph:.2f} and the traffic", flush=True)
 
 
+def missing_options(args: argparse.Namespace) -> list[str]:
+    """What a rental needs beside the files. A plan can do without."""
+    missing = []
+    if args.stage in ("s3_round", "dpo") and not args.resume_adapter:
+        missing.append("--resume-adapter")
+    if args.stage == "eval_s1b" and not args.s1b_adapter:
+        missing.append("--s1b-adapter")
+    if args.stage == "eval_final":  # it runs once, so nothing about it may be a silent default
+        if not (args.resume_adapter or args.merged_dir):
+            missing.append("--resume-adapter or --merged-dir")
+        missing += [flag for flag, value in (("--model-label", args.model_label), ("--thinking-mode", args.thinking_mode)) if not value]
+    if args.thinking_mode == "think" and not args.think_budget:
+        missing.append("--think-budget")
+    return missing
+
+
 def plan(args: argparse.Namespace) -> str:
     """What a rental would do, in the commands that it would use."""
     show = lambda command: shlex.join(["vastai", *command, "--raw"])
     settings = settings_of(args)
     uploads = ["repo.tgz (git archive HEAD)", *(f"{name} ({path or 'NOT GIVEN'})" for name, path in inputs_of(args).items())]
-    uploads += [f"{name}.tgz" for name, given in (("resume_adapter", args.resume_adapter), ("v1_adapter", args.v1_adapter)) if given]
-    notes = []
-    if "eval_baselines" in STAGES[args.stage] and not args.v1_adapter:
-        notes.append("the first version is left out" if args.skip_v1 else "a rental needs --v1-adapter or --skip-v1")
-    if args.stage == "s3_round" and not args.resume_adapter:
-        notes.append("a rental needs --resume-adapter")
+    uploads += [f"{name}.tgz" for name in adapters_of(args)] + ([f"merged_model/ ({args.merged_dir})"] if args.merged_dir else [])
+    notes = [f"a rental needs {missing}" for missing in missing_options(args)]
+    if V1_STAGES & set(STAGES[args.stage]):
+        source = settings["v1"]
+        notes.append("the first version is left out" if not source else "the first version is " + (
+            "uploaded" if source == "upload" else f"downloaded there from Hugging Face: {source}, folder {V1_SUBFOLDER}"))
     if args.stage == "s3_round":
         notes.append(f"an adapter that carries {HISTORY} goes on at its next round, without the evaluation of `start`")
+    if args.stage == "dpo":
+        notes.append(f"an adapter that carries {HISTORY} is compared by that score and in its mode, without the evaluation of `start`")
     if args.stage == "all":
         notes.append("the time may end before the last stage does: what is finished is kept, and the rest can be rented again")
     return f"""\
@@ -825,13 +976,23 @@ Stage {args.stage}. Limits: ${args.max_dph:.2f} per hour, {args.max_hours} h, at
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run a training or evaluation stage on a rented Vast machine and destroy the machine.")
     parser.add_argument("--stage", choices=STAGES, required=True)
-    parser.add_argument("--antt-gz", type=Path, help="the AnTT checker for Linux on amd64, packed with gzip")
+    parser.add_argument("--antt-gz", type=Path, help="the AnTT checker for Linux on amd64, packed with gzip; for all but eval_s1b")
     parser.add_argument("--train-s1", type=Path, help="train_s1.jsonl, for s2_sft, s3_round and all")
     parser.add_argument("--train-s1b", type=Path, help="train_s1b.jsonl, for s1b and all")
     parser.add_argument("--s3-pool", type=Path, help="s3_pool.jsonl, for s3_round and all")
-    parser.add_argument("--resume-adapter", type=Path, help="S3 starts from this adapter; s2_sft and all train on from it")
-    parser.add_argument("--v1-adapter", type=Path, help="adapter of the first version, for eval_baselines and all")
-    parser.add_argument("--skip-v1", action="store_true", help="evaluate the base model alone")
+    parser.add_argument("--resume-adapter", type=Path, help="s3_round and dpo start from this adapter, s2_sft and all train on from it, eval_final scores it")
+    parser.add_argument("--v1-adapter", type=Path, help="local adapter of the first version, instead of the one on Hugging Face")
+    parser.add_argument("--v1-hf-repo", default=V1_HF_REPO, metavar="REPO[@REVISION]",
+                        help=f"where eval_baselines, eval_s1b and all get {V1_SUBFOLDER}/* of the first version (default: %(default)s, pinned)")
+    parser.add_argument("--skip-v1", action="store_true", help="leave the first version out")
+    parser.add_argument("--pairs-file", type=Path, help="round_k_dpo_pairs.jsonl of S3, for dpo")
+    parser.add_argument("--merged-dir", type=Path, help="merged FP16 model for eval_final, instead of --resume-adapter: 9 GB to upload")
+    parser.add_argument("--model-label", help="name of the model in every record and table, for eval_final")
+    parser.add_argument("--thinking-mode", choices=("none", "think"),
+                        help=f"for eval_final, and for dpo from an adapter without {HISTORY} (then default: none)")
+    parser.add_argument("--think-budget", type=int, help="tokens for the thoughts, with --thinking-mode think")
+    parser.add_argument("--s1b-adapter", type=Path, help="adapter of the s1b stage, for eval_s1b")
+    parser.add_argument("--v1-test-split", type=Path, help="test.jsonl of the first version's benchmark, for eval_s1b")
     parser.add_argument("--s3-rounds", type=int, choices=(1, 2, 3), help="default: 1, or 3 with --stage all")
     parser.add_argument("--out-dir", type=Path, help="new folder for adapters, predictions and reports")
     parser.add_argument("--max-dph", type=float, default=vast.MAX_DPH, help=f"dollars per hour, at most {vast.MAX_DPH}")
@@ -849,11 +1010,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_budget(args)
     except ValueError as error:
         parser.error(str(error))
-    baselines = "eval_baselines" in STAGES[args.stage]
-    if args.v1_adapter and (args.skip_v1 or not baselines):
-        parser.error("--v1-adapter is for eval_baselines and all, without --skip-v1")
-    if args.resume_adapter and args.stage in ("eval_baselines", "s1b"):
+    if args.v1_adapter and (args.skip_v1 or not V1_STAGES & set(STAGES[args.stage])):
+        parser.error("--v1-adapter is for eval_baselines, eval_s1b and all, without --skip-v1")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+(@[\w./-]+)?", args.v1_hf_repo):
+        parser.error(f"--v1-hf-repo must be REPO or REPO@REVISION, found {args.v1_hf_repo!r}")
+    if args.resume_adapter and args.stage in ("eval_baselines", "s1b", "eval_s1b"):
         parser.error(f"--resume-adapter has no use in {args.stage}")
+    for flag, stages in {
+        "--pairs-file": ("dpo",), "--merged-dir": ("eval_final",), "--model-label": ("eval_final",), "--thinking-mode": ("eval_final", "dpo"),
+        "--think-budget": ("eval_final", "dpo"), "--s1b-adapter": ("eval_s1b",), "--v1-test-split": ("eval_s1b",),
+    }.items():
+        if getattr(args, flag[2:].replace("-", "_")) is not None and args.stage not in stages:
+            parser.error(f"{flag} has no use in {args.stage}")
+    if args.resume_adapter and args.merged_dir:
+        parser.error("give --resume-adapter or --merged-dir, not both")
+    if args.model_label is not None and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", args.model_label):
+        parser.error("--model-label is also a folder name: letters, digits, `_`, `.` and `-` only")
+    if args.think_budget is not None and (args.think_budget < 1 or not args.thinking_mode):
+        parser.error("--think-budget must be positive, and it needs --thinking-mode")
     if args.emit_remote_script:
         args.emit_remote_script.write_text(remote_script(settings_of(args)), encoding="utf-8")
         print(f"wrote {args.emit_remote_script}")
@@ -861,10 +1035,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.dry_run:
         print(plan(args))
         return 0
-    if baselines and not args.v1_adapter and not args.skip_v1:
-        parser.error("give --v1-adapter, or --skip-v1 for the base model alone")
-    if args.stage == "s3_round" and not args.resume_adapter:
-        parser.error("s3_round starts from --resume-adapter")
+    if missing := missing_options(args):
+        parser.error(f"{args.stage} needs {', '.join(missing)}")
     try:
         check_inputs(args)
     except (OSError, ValueError, KeyError) as error:

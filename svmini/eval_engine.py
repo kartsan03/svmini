@@ -8,7 +8,8 @@ Four rules hold for every benchmark here:
 * Every answer is written to a checkpoint before the next batch starts, so a lost machine loses one batch at most.
 * A score is computed by `summarize` from the saved records alone. `scripts/recompute_scores.py` calls the same function.
 
-On the strict ProofBench track all answers of attempt 1 exist before the checker starts for the first time.
+On the strict ProofBench track all answers of attempt 1 exist before the checker starts for the first time. A retry may show
+more signatures than the first prompt did, but only from the same text above the hole that the first prompt was cut from.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ from svmini.benchmarks import hole_task, one_line, prompt_source
 from svmini.constants import DEFAULT_MAX_LENGTH, LEAN_VERSION
 from svmini.extractor import (
     ANSWER_RULES, BLOCK_RULES, MAX_FEEDBACK_CHARS, ExtractedContext, ExtractorOptions, Message, build_strict_messages,
-    build_strict_repair_messages, extract_context,
+    build_strict_repair_messages, extract_context, retrieve_error_lemmas,
 )
 from svmini.masking import ASSISTANT_HEADER, CONTROL_TOKENS, EMPTY_THINK, IM_END, IM_START
 from svmini.proofbench import FreezeError, ProofBench, sha256
@@ -344,12 +345,17 @@ def without_control_tokens(text: str) -> str:
     return text
 
 
-def repair_messages(first: list[Message], answer: str, feedback: str, rule: str, prompt_style: str) -> list[Message]:
-    """The second prompt. Only here do control tokens leave an answer and its log: what is saved and graded keeps them."""
+def repair_messages(
+    first: list[Message], answer: str, feedback: str, rule: str, prompt_style: str, extra_lemmas: Sequence[str] = ()
+) -> list[Message]:
+    """The second prompt. Only here do control tokens leave an answer and its log: what is saved and graded keeps them.
+
+    `extra_lemmas` are for `v2_strict` alone. The baseline's prompt stays what it was.
+    """
     answer, feedback = without_control_tokens(answer), truncate_feedback(without_control_tokens(feedback))
     answer = answer if answer.strip() else "?"
     if prompt_style == "v2_strict":
-        messages = build_strict_repair_messages(first, answer, feedback)
+        messages = build_strict_repair_messages(first, answer, feedback, [without_control_tokens(lemma) for lemma in extra_lemmas])
         # The rules of the retry are those of the first turn, also for a proof that may stand on several lines.
         messages[-1] = messages[-1] | {"content": messages[-1]["content"].replace(ANSWER_RULES, RULES[rule])}
         return messages
@@ -601,18 +607,37 @@ class Run:
         self.provenance = config.provenance(frozen)
         self.log = Checkpoint(checkpoint_path(self.out_dir, frozen.name), self.provenance, resume)
 
-    def fitted(self, build: Callable[[int], list[Message]]) -> str:
-        """The prompt with the largest context that leaves room for the answer."""
+    def fitted(self, *builds: Callable[[int], list[Message]]) -> str:
+        """The prompt with the largest context that leaves room for the answer. Of one size the first of `builds` that fits."""
         room = self.config.max_model_len - self.config.answer_budget
         room -= self.config.think_budget + 16 if self.config.thinking_mode == "think" else 16
         for size in CONTEXT_SIZES:
-            prompt = render_chat(build(size))
-            if self.count_tokens(prompt) <= room:
-                return prompt
+            for build in builds:
+                prompt = render_chat(build(size))
+                if self.count_tokens(prompt) <= room:
+                    return prompt
         raise ValueError(f"a prompt does not fit into {self.config.max_model_len} tokens even with the smallest context")
 
     def first_messages(self, source: str, hole: str | None, rule: str, size: int) -> list[Message]:
         return first_messages(extract_context(source, hole, ExtractorOptions(max_tokens=size)), rule, self.config.prompt_style)
+
+    def repair_prompt(self, source: str, hole: str | None, rule: str, term: str, feedback: str) -> str:
+        """The second prompt, with the lemmas of `source` that the checker's words point at and its first turn does not show.
+
+        `source` is what the first prompt was cut from. Where room is short the lemmas go before any of the context does.
+        """
+        style = self.config.prompt_style
+
+        def plain(size: int) -> list[Message]:
+            return repair_messages(self.first_messages(source, hole, rule, size), term, feedback, rule, style)
+
+        def helped(size: int) -> list[Message]:
+            first = self.first_messages(source, hole, rule, size)
+            error = truncate_feedback(without_control_tokens(feedback))
+            lemmas = retrieve_error_lemmas(source, hole, first[-1]["content"], error)
+            return repair_messages(first, term, feedback, rule, style, lemmas)
+
+        return self.fitted(helped, plain) if style == "v2_strict" else self.fitted(plain)
 
     def generate(
         self, stage: str, rows: Iterable[Json], prompt_of: Callable[[Json], str], done: Callable[[Json], None] = lambda row: None
@@ -829,9 +854,8 @@ def evaluate_proofbench_strict(
         if config.repair_turns:
             def retry(row: Json) -> str:
                 feedback = feedback_of(first[row["id"]].status.value, failed[row["id"]])
-                return run.fitted(
-                    lambda size: repair_messages(messages(row, size), terms[row["id"]], feedback, "proofbench", config.prompt_style)
-                )
+                view, hole = grader.view(row["view"]), f"HOLE_{row['id']}"  # masked, as for attempt 1
+                return run.repair_prompt(view, hole, "proofbench", terms[row["id"]], feedback)
 
             rows = [row for row in frozen.rows if row["id"] in failed]
             run.generate("attempt2", rows, retry)
@@ -912,9 +936,7 @@ def evaluate_hole_benchmark(
         if config.repair_turns:
             def retry(row: Json) -> str:
                 term, (_, feedback) = run.candidates("attempt1", row)[0].term, first[row["id"]][0]
-                return run.fitted(
-                    lambda size: repair_messages(messages(row, size), term, feedback, row["term_rule"], config.prompt_style)
-                )
+                return run.repair_prompt(prompt_source(row, checkout), None, row["term_rule"], term, feedback)
 
             answer("attempt2", [row for row in frozen.rows if first[row["id"]][0][0] not in (ACCEPTED, NEEDS_BUILD)], retry)
         return run.finish({"attempt1": first, "attempt2": verdicts_of("attempt2")})

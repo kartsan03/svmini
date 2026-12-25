@@ -16,11 +16,12 @@ from support import REPO_ROOT, load_tokenizer, needs_sources, sources, tokenizer
 import build_s1_corpus
 from svmini.antt_checker import AnttChecker, AnttProject, Status, valid_block_term
 from svmini.corpus import (
-    LEGACY_NAME, MUTANT_KINDS, SHARE_TOLERANCE, SHARES, BuildError, RecordingChecker, SourceFile, allocation, break_and_repair,
-    check_files, check_shares, compound_parts, decompose, goals_of_file, make_skeleton, mixed, mutants, plain_text,
-    replay_record, replay_rows, sanitize_legacy, skeletons, supervised_answers, tasks_of,
+    LEGACY_NAME, MUTANT_KINDS, SHARE_TOLERANCE, SHARES, BuildError, Mutant, RecordingChecker, Repair, SourceFile, allocation,
+    break_and_repair, check_files, check_shares, compound_parts, decompose, goals_of_file, make_skeleton, mixed, mutants, plain_text,
+    repair_conversation, replay_record, replay_rows, sanitize_legacy, skeletons, supervised_answers, tasks_of,
 )
-from svmini.extractor import HOLE_NAMES, format_strict_repair_message
+from svmini.eval_engine import repair_messages
+from svmini.extractor import HOLE_NAMES, build_strict_messages, format_strict_repair_message, retrieve_error_lemmas
 from svmini.leakage import ForbiddenIndex, audit_training_records, read_jsonl
 from svmini.masking import MaskingError, tokenize_conversation, verify_conversation_mask
 
@@ -346,7 +347,8 @@ class MiniBuildTest(unittest.TestCase):
             self.assertIs(messages[2]["supervise"], False)
             refused = self.checker.grade_term(hole, messages[2]["content"])
             self.assertIs(refused.status, Status.REFUSED)
-            self.assertEqual(messages[3]["content"], format_strict_repair_message(refused.output))
+            lemmas = retrieve_error_lemmas(*self.original(record).prompt_source, messages[1]["content"], refused.output)
+            self.assertEqual(messages[3]["content"], format_strict_repair_message(refused.output, lemmas))
             self.assertTrue(self.checker.grade_term(hole, messages[4]["content"]).accepted)
 
     def test_splits_are_real(self):
@@ -374,6 +376,53 @@ class MiniBuildTest(unittest.TestCase):
         self.assertEqual(self.manifest["hygiene_scan"]["violations"], 0)
         self.assertEqual(self.manifest["mask_audit"]["percent"], 100)
         self.assertEqual(self.manifest["train_sha256"], build_s1_corpus.sha256(self.text.encode()))
+
+
+class ErrorLemmaTest(unittest.TestCase):
+    """The retry of a long file, with an invented refusal and without a checker."""
+
+    ZEBRA = "zebra-stripe : (n : ℕ) → zebra n ≡ stripe n"
+    FROZEN = "zebra-frozen : (n : ℕ) → zebra n ≡ frozen n"
+    TEXT = (
+        f"{ZEBRA}\nzebra-stripe n = stripes-of n\n\n{FROZEN}\nzebra-frozen n = secret-proof n\n\n"
+        + "".join(f"bridge{i} : (n : ℕ) → f n ≡ step{i} n\nbridge{i} n = known{i} n\n\n" for i in range(400))
+        + "law : (n : ℕ) → f n ≡ g n\nlaw n = sym (bridge7 n) ∙ ap suc (bridge8 n)\n\n"
+        "leaked-zebra : (n : ℕ) → zebra n ≡ leaked n\nleaked-zebra n = known0 n\n"
+    )
+
+    def setUp(self):
+        index = ForbiddenIndex(Path("/none"), Path("/none"))
+        index.add("proofbench", "zebra-frozen", self.FROZEN, self.FROZEN)
+        source = SourceFile("antt/lib/src/Example.antt", self.TEXT, "lib/std", index)
+        self.task = next(task for task in tasks_of(source, True, 1) if task.item.name == "law")
+
+    def conversation(self, log: str) -> list[dict]:
+        return repair_conversation(self.task, Repair(Mutant("too_weak", "refl"), log), 1)
+
+    def test_the_lemmas_for_the_error_are_read_and_only_the_fix_is_learnt(self):
+        messages = self.conversation("TypeMismatch: expected `zebra n`, but this has type `f n`")
+        self.assertNotIn("zebra", messages[1]["content"])
+        block = messages[3]["content"].partition("Relevant lemmas for this error:\n\n```antt\n")[2].partition("\n```\n")[0]
+        self.assertLessEqual({self.ZEBRA, self.FROZEN}, set(block.split("\n")))
+        for hidden in ("secret-proof", "leaked", "stripes-of"):
+            self.assertNotIn(hidden, "".join(message["content"] for message in messages))
+        self.assertEqual([message.get("supervise", True) for message in messages if message["role"] == "assistant"], [False, True])
+        self.assertEqual(supervised_answers({"messages": messages}), [self.task.answer])
+
+        tokenizer = load_tokenizer()
+        example = tokenize_conversation(tokenizer, messages, thinking_mode="none", verify=True)
+        self.assertTrue(verify_conversation_mask(tokenizer, messages, example.input_ids, example.labels).passed)
+        self.assertEqual(tokenizer.decode([label for label in example.labels if label >= 0]), f"{self.task.answer}<|im_end|>")
+        self.assertIn(self.ZEBRA, tokenizer.decode(example.input_ids))
+
+    def test_the_evaluator_asks_in_the_same_words(self):
+        for log in ("expected `zebra n`", "expected `zebra n`" + "x" * 5000, "no word that helps"):
+            messages = self.conversation(log)
+            first = build_strict_messages(self.task.context(1))
+            lemmas = retrieve_error_lemmas(*self.task.prompt_source, first[1]["content"], log)
+            asked = repair_messages(first, "refl", log, "proofbench", "v2_strict", lemmas)
+            self.assertEqual([message["content"] for message in messages[:-1]], [message["content"] for message in asked])
+            self.assertEqual("Relevant lemmas" in messages[3]["content"], "zebra" in log)
 
 
 class SupervisionTest(unittest.TestCase):

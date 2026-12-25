@@ -21,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a run by file name, without discovery
 from support import REPO_ROOT, needs_torch, write_adapter
 
+import eval_s1b_tools
 import freeze_benchmarks
 import hygiene_check
 import vast_gguf as vast
@@ -28,7 +29,9 @@ import vast_train as train
 
 from svmini.constants import BASE_MODEL_REVISION, LORA_ALPHA, LORA_R, RATTLE_COMMIT
 from svmini.lora import LORA_PROFILES, V1_ABLATION, V2_FULL, expected_qwen35_lora_keys
+from svmini.self_train import keep_dpo
 
+HF_V1 = f"{train.V1_HF_REPO}@{train.V1_HF_REVISION}"
 GOOD = {"compute_cap": 860, "gpu_ram": 24576, "cuda_max_good": 13.0, "geolocation": "SE", "gpu_name": "RTX 3090"}
 
 
@@ -59,6 +62,19 @@ class TemporaryFolder(unittest.TestCase):
         for name, data in files.items():
             (self.root / name).write_bytes(data)
         return {name: str(self.root / name) for name in files}
+
+
+def arguments(stage, **given) -> mock.Mock:
+    """What the command line leaves for a stage, with nothing but the defaults beside `given`."""
+    names = (
+        "s3_rounds", "resume_adapter", "v1_adapter", "s1b_adapter", "merged_dir", "model_label", "thinking_mode", "think_budget", "antt_gz",
+        "train_s1", "train_s1b", "s3_pool", "pairs_file", "v1_test_split",
+    )
+    return mock.Mock(**dict.fromkeys(names) | {"stage": stage, "skip_v1": False, "v1_hf_repo": train.V1_HF_REPO, "max_hours": 4.0} | given)
+
+
+def value(words, flag) -> str:
+    return words[words.index(flag) + 1]
 
 
 def flags(options) -> list[str]:
@@ -137,17 +153,26 @@ class SearchTest(unittest.TestCase):
                 train.find_offers(self.arguments())
 
 
+def eval_vllm_benchmarks() -> tuple[str, ...]:
+    from svmini.eval_engine import BENCHMARK_FILES
+
+    return tuple(BENCHMARK_FILES)
+
+
 class PlanTest(TemporaryFolder):
     STEPS = {
         "eval_baselines": {"eval_vllm.py"},
         "s2_sft": {"train.py", "merge_lora.py", "eval_vllm.py"},
         "s1b": {"train.py", "eval_vllm.py"},
         "s3_round": {"merge_lora.py", "eval_vllm.py", "run_s3_round.py"},
+        "dpo": {"train_dpo.py", "merge_lora.py", "eval_vllm.py"},
+        "eval_final": {"merge_lora.py", "eval_vllm.py"},
+        "eval_s1b": {"eval_s1b_tools.py"},
         "all": {"train.py", "merge_lora.py", "eval_vllm.py", "run_s3_round.py"},
     }
 
     def commands(self, stage, **changes):
-        settings = {"stage": stage, "rounds": 2, "v1": True, "resume": False, "data": ["train_s1.jsonl"]} | changes
+        settings = train.settings_of(arguments(stage)) | {"rounds": 2} | changes
         return [shlex.split(text) for text in re.split(r"^\+ ", train.remote_commands(settings), flags=re.M)[1:]]
 
     def test_dry_run_and_script_of_every_stage(self):
@@ -181,10 +206,7 @@ class PlanTest(TemporaryFolder):
         done = subprocess.run(
             [sys.executable, "-I", script, "--dry-run", "--root", self.root], capture_output=True, text=True, cwd=self.root, check=True
         )
-        parsed = mock.Mock(
-            stage="all", s3_rounds=None, skip_v1=False, resume_adapter=None, max_hours=4.0, antt_gz=None, train_s1=None, train_s1b=None, s3_pool=None,
-        )
-        expected = train.remote_commands(train.settings_of(parsed)).replace(vast.REMOTE_DIR, str(self.root.resolve()))
+        expected = train.remote_commands(train.settings_of(arguments("all"))).replace(vast.REMOTE_DIR, str(self.root.resolve()))
         self.assertEqual(done.stdout.split("JOB ENDS")[0], expected)
         self.assertEqual([path.name for path in self.root.iterdir()], ["run_stage.py"])
 
@@ -199,11 +221,12 @@ class PlanTest(TemporaryFolder):
                 self.assertLessEqual({word for word in words if word.startswith("--")}, known, words[1])
                 if "--config" in words:
                     self.assertTrue((REPO_ROOT / words[words.index("--config") + 1]).is_file())
-            self.assertEqual(used, scripts | {"check_leakage.py", "recompute_scores.py"}, stage)
+            # Whatever is trained on is audited first, and whatever ran on the frozen benchmarks is counted from its predictions.
+            trained = {"check_leakage.py"} if scripts & {"train.py", "train_dpo.py", "run_s3_round.py"} else set()
+            self.assertEqual(used, scripts | trained | ({"recompute_scores.py"} if "eval_vllm.py" in scripts else set()), stage)
 
     def test_dtypes_backend_and_benchmarks(self):
         commands = self.commands("all")
-        value = lambda words, flag: words[words.index(flag) + 1]
         for words in commands:
             if "scripts/train.py" in words:
                 self.assertEqual(value(words, "--backend"), "hf")
@@ -215,6 +238,8 @@ class PlanTest(TemporaryFolder):
                 # Nothing that is still being chosen may see a benchmark of the release.
                 self.assertTrue(chosen == {"dev_150"} or label.startswith(("base_", "v1_")), label)
                 self.assertEqual("--revision" in words, label == "base_qwen35_4b")
+                if "rattlebench_1000" in chosen:
+                    self.assertEqual(value(words, "--repair-turns"), "1")
         installs = [index for index, words in enumerate(commands) if words[1:4] == ["-m", "pip", "install"]]
         checks = [index for index, words in enumerate(commands) if train.GPU_CHECK in words or "sha256sum" in words]
         self.assertLess(max(checks), installs[0])  # a wrong card or a changed file is found before the large downloads
@@ -222,7 +247,97 @@ class PlanTest(TemporaryFolder):
     def test_the_first_version_can_be_left_out(self):
         labels = lambda **changes: {words[words.index("--model-label") + 1] for words in self.commands("eval_baselines", **changes) if "--model-label" in words}
         self.assertEqual(labels(), {"base_qwen35_4b", "v1_v2prompt", "v1_minimal"})
-        self.assertEqual(labels(v1=False), {"base_qwen35_4b"})
+        self.assertEqual(labels(v1=""), {"base_qwen35_4b"})
+
+    def shown(self, *options) -> str:
+        """The dry run, after a look at the emitted script: both must hold the same job."""
+        out, _ = self.quiet()
+        script = self.root / "emitted.py"
+        with mock.patch.object(subprocess, "run") as run, mock.patch.object(subprocess, "Popen") as popen:
+            self.assertEqual(train.main([*options, "--emit-remote-script", str(script)]), 0)
+            self.assertEqual(train.main([*options, "--dry-run"]), 0)
+        run.assert_not_called(), popen.assert_not_called()
+        compile(script.read_text(), "emitted.py", "exec")
+        self.assertIn(script.read_text(), out.getvalue())
+        return out.getvalue().split("---- remote script ----")[0]
+
+    def steps(self, shown) -> list[list[str]]:
+        """The commands of the stage itself, after the setup."""
+        job = shown.split("\n=== ", 1)[1].split("\n5. Fetch")[0]
+        return [shlex.split(text) for text in re.split(r"^\+ ", job, flags=re.M)[1:]]
+
+    def test_the_first_version_comes_from_hugging_face_by_itself(self):
+        for stage in ("eval_baselines", "all"):
+            shown = self.shown("--stage", stage)
+            self.assertIn(f"downloaded there from Hugging Face: {HF_V1}, folder adapter", shown)
+            commands = self.commands(stage)
+            (fetch,) = [words for words in commands if train.V1_HF_REPO in words]
+            self.assertEqual(fetch[3:], [train.V1_HF_REPO, train.V1_HF_REVISION, f"{vast.REMOTE_DIR}/v1_hf", "adapter/*"])
+            (merge,) = [words for words in commands if train.MERGE_V1_LAYOUT in words and "/v1_hf/" in value(words, "--adapter-dir")]
+            self.assertEqual(value(merge, "--adapter-dir"), f"{vast.REMOTE_DIR}/v1_hf/adapter")
+            self.assertEqual((value(merge, "--merge-dtype"), value(merge, "--save-dtype")), ("float32", "float16"))
+            runs = [words for words in commands if "--model" in words and value(words, "--model") == value(merge, "--out-dir")]
+            self.assertEqual({value(words, "--prompt-style") for words in runs}, {"v2_strict", "minimal_baseline"})
+            self.assertLess(commands.index(fetch), commands.index(merge))
+        for options, source in (
+            (["--v1-hf-repo", "someone/other"], "someone/other main"), (["--v1-hf-repo", "someone/other@v1.0"], "someone/other v1.0"),
+            (["--v1-hf-repo", f"{train.V1_HF_REPO}@main"], f"{train.V1_HF_REPO} main"),
+        ):
+            self.assertIn(f"{source} {vast.REMOTE_DIR}/v1_hf", self.shown("--stage", "eval_baselines", *options))
+        for options in (["--v1-adapter", "local"], ["--skip-v1"]):
+            shown = self.shown("--stage", "eval_baselines", *options)
+            self.assertNotIn(train.V1_HF_REPO, shown)
+            self.assertEqual(f"{vast.REMOTE_DIR}/v1_adapter" in shown, options[0] == "--v1-adapter")
+
+    def test_dpo_trains_against_its_start_and_sees_dev_150_alone(self):
+        shown = self.shown("--stage", "dpo")
+        commands = self.steps(shown)
+        (words,) = [words for words in commands if "scripts/train_dpo.py" in words]
+        expected = {
+            "--reference": "start", "--objective": "dpo", "--lr": "5e-6", "--backend": "hf",
+            "--pairs-file": f"{vast.REMOTE_DIR}/dpo_pairs.jsonl", "--resume-adapter": f"{vast.REMOTE_DIR}/resume_adapter",
+        }
+        self.assertEqual({flag: value(words, flag) for flag in expected}, expected)
+        runs = [words for words in commands if "scripts/eval_vllm.py" in words]
+        self.assertEqual([(value(words, "--model-label"), value(words, "--benchmarks")) for words in runs], [("start_nothink", "dev_150"), ("dpo_nothink", "dev_150")])
+        merge = commands[commands.index(words) + 1]
+        self.assertEqual((merge[1], value(merge, "--merge-dtype"), value(merge, "--save-dtype")), ("scripts/merge_lora.py", "float32", "float16"))
+        self.assertIn("dev_150_dpo > dev_150_ei", shown)
+        self.assertIn("check_leakage.py --dataset /workspace/svmini/dpo_pairs.jsonl", shown)
+        thinking = self.steps(self.shown("--stage", "dpo", "--thinking-mode", "think", "--think-budget", "512"))
+        self.assertEqual([value(words, "--model-label") for words in thinking if "--model-label" in words], ["start_think512", "dpo_think512"])
+
+    def test_the_final_evaluation_is_one_run_of_all_five_benchmarks(self):
+        mode = ["--stage", "eval_final", "--model-label", "v2", "--thinking-mode", "think", "--think-budget", "256"]
+        for source in ("--resume-adapter", "--merged-dir"):
+            with self.subTest(source=source):
+                shown = self.shown(*mode, source, "local")
+                *merges, run, recompute = self.steps(shown)
+                self.assertEqual(value(run, "--benchmarks"), "proofbench_strict,dev_150,rat_sdk,lean_50,rattlebench_1000")
+                self.assertEqual(set(value(run, "--benchmarks").split(",")), set(eval_vllm_benchmarks()))
+                self.assertEqual([value(run, flag) for flag in ("--model-label", "--thinking-mode", "--think-budget")], ["v2", "think", "256"])
+                self.assertEqual(recompute[1], "scripts/recompute_scores.py")
+                self.assertEqual(len(merges), 1 if source == "--resume-adapter" else 0)
+                for merge in merges:
+                    self.assertEqual((value(merge, "--merge-dtype"), value(merge, "--save-dtype")), ("float32", "float16"))
+                    self.assertEqual(value(merge, "--out-dir"), value(run, "--model"))
+                # A merged folder has its own tokenizer, and nine gigabytes of traffic are enough.
+                self.assertEqual(f"{BASE_MODEL_REVISION} {vast.REMOTE_DIR}/base_model" in shown, bool(merges))
+        self.assertEqual(train.Job(self.root, {"stage": "eval_final", "merged": True}, 1).env["SVMINI_TOKENIZER_PATH"], str(self.root / "merged_model"))
+
+    def test_the_tool_tasks_run_for_both_masks(self):
+        shown = self.shown("--stage", "eval_s1b")
+        runs = [words for words in self.steps(shown) if "scripts/eval_s1b_tools.py" in words]
+        self.assertEqual([value(words, "--model-label") for words in runs[:2]], ["s1b_fixed_mask", "v1_buggy_mask"])
+        for words in runs[:2]:
+            self.assertEqual((value(words, "--test-split"), value(words, "--backend")), (f"{vast.REMOTE_DIR}/v1_test.jsonl", "vllm"))
+        for words, flag in ((runs[0], "--combine-fixed"), (runs[1], "--combine-buggy")):
+            self.assertEqual(value(runs[2], flag), f"{value(words, '--out-dir')}/{eval_s1b_tools.RESULT_FILE}")
+        self.assertIn(HF_V1, shown)
+        self.assertNotIn("antt", shown.split("4. Run it there")[1])
+        self.assertNotIn("check_leakage.py", shown)  # a test split is no training data
+        alone = [words for words in self.steps(self.shown("--stage", "eval_s1b", "--skip-v1")) if "scripts/eval_s1b_tools.py" in words]
+        self.assertEqual([value(words, "--model-label") for words in alone], ["s1b_fixed_mask"])
 
 
 # ---- the job on the machine
@@ -230,7 +345,12 @@ class PlanTest(TemporaryFolder):
 PYTHON_STUB = f"""#!/bin/sh
 case "$1" in
   -m) echo "package==1"; exit 0;;
-  -c) case "$2" in *merge_lora*) shift 2; exec {sys.executable} scripts/merge_lora.py --first "$@";; *) exit 0;; esac;;
+  -c) case "$2" in
+    *merge_lora*) shift 2; exec {sys.executable} scripts/merge_lora.py --first "$@";;
+    *snapshot_download*) [ -z "$6" ] && exit 0
+      [ -n "$NO_HUB" ] && exit 1
+      mkdir -p "$5/adapter" && echo "$3 $4" > "$5/adapter/adapter_model.safetensors"; exit;;
+    *) exit 0;; esac;;
 esac
 exec {sys.executable} "$@"
 """
@@ -278,10 +398,22 @@ if name == "run_s3_round.py":
         write(f"{out}/round_{k}_{part}.jsonl")
     write(f"{out}/round_{k}_report.json"), adapter(f"{out}/round_{k}_train/adapter"), write(f"{out}/round_{k}_train/train-report.json")
     write(f"{out}/round_{k}_merged/model-00001-of-00001.safetensors", "merged weights"), write(f"{out}/round_{k}_merged/merge-report.json")
+if name == "train_dpo.py":
+    assert pathlib.Path(get("--pairs-file")).is_file() and pathlib.Path(get("--resume-adapter"), "adapter_model.safetensors").is_file()
+    adapter(get("--out-dir") + "/adapter"), write(get("--out-dir") + "/dpo-report.json")
+if name == "eval_s1b_tools.py" and "--combine-fixed" in words:
+    halves = [json.loads(pathlib.Path(get(flag)).read_text())["label"] for flag in ("--combine-buggy", "--combine-fixed")]
+    write(get("--out-s1b-json"), json.dumps(halves))
+elif name == "eval_s1b_tools.py":
+    assert pathlib.Path(get("--test-split")).is_file() and pathlib.Path(get("--model"), "model-00001-of-00001.safetensors").is_file()
+    write(get("--out-dir") + "/tool_use_result.json", json.dumps({"label": get("--model-label")}))
+    write(get("--out-dir") + "/tool_use_records.jsonl")
 if name == "recompute_scores.py":
     write(get("--json-out")), write(get("--markdown-out"), "| scores |")
 """
-SCRIPTS = ("train.py", "merge_lora.py", "eval_vllm.py", "run_s3_round.py", "check_leakage.py", "recompute_scores.py")
+SCRIPTS = (
+    "train.py", "train_dpo.py", "merge_lora.py", "eval_vllm.py", "eval_s1b_tools.py", "run_s3_round.py", "check_leakage.py", "recompute_scores.py",
+)
 
 
 class LocalJobTest(TemporaryFolder):
@@ -313,16 +445,17 @@ class LocalJobTest(TemporaryFolder):
     def job(self, stage, scores={}, fail=(), stop=(), adapter=None, **options):
         os.environ["STUB_PLAN"] = json.dumps({"scores": scores, "fail": list(fail), "stop": list(stop)})
         names = self.inputs()
-        args = mock.Mock(
-            stage=stage, s3_rounds=options.pop("rounds", None), skip_v1=False, resume_adapter=adapter, v1_adapter=self.root / "v1", max_hours=4.0,
-            antt_gz=Path(names["antt-gz"]), train_s1=Path(names["train-s1"]), train_s1b=Path(names["train-s1b"]), s3_pool=Path(names["s3-pool"]),
-            out_dir=self.home, poll_seconds=0.05,
-        )
+        seconds = options.pop("seconds", 4 * 3600)
+        args = arguments(stage, **{
+            "resume_adapter": adapter, "v1_adapter": self.root / "v1", "antt_gz": Path(names["antt-gz"]), "train_s1": Path(names["train-s1"]),
+            "train_s1b": Path(names["train-s1b"]), "s3_pool": Path(names["s3-pool"]), "pairs_file": Path(names["train-s1"]),
+            "v1_test_split": Path(names["train-s1"]), "out_dir": self.home, "poll_seconds": 0.05,
+        } | options)
         for name in ("v1", "start"):
             (self.root / name).mkdir(exist_ok=True)
             for file in ("adapter_model.safetensors", "adapter_config.json"):
                 (self.root / name / file).write_text(name)
-        box = vast.Box("box.invalid", 22, None, self.root / "known_hosts", time.time() + options.pop("seconds", 4 * 3600))
+        box = vast.Box("box.invalid", 22, None, self.root / "known_hosts", time.time() + seconds)
         box.ssh = ["sh", "-c"]
         with (
             mock.patch.object(train, "pack_repo", lambda target: target.write_bytes((self.root / "repo.tgz").read_bytes()) and "c0mm17"),
@@ -358,7 +491,6 @@ class LocalJobTest(TemporaryFolder):
         self.assertIn("symbols \u2192 \u03bb", self.out.getvalue())
 
         rounds = self.calls("run_s3_round.py")
-        value = lambda words, flag: words[words.index(flag) + 1]
         self.assertEqual([value(words, "--round") for words in rounds], ["1", "2", "3"])
         self.assertTrue(value(rounds[0], "--resume-adapter").endswith("s2/adapter"))
         for words in rounds[1:]:  # round 2 was worse, so round 3 starts from round 1 again
@@ -385,6 +517,95 @@ class LocalJobTest(TemporaryFolder):
         self.assertEqual(self.progress()["best"]["adapter"], "adapters/start")
         self.assertEqual(len(json.loads((self.home / f"adapters/start/{train.HISTORY}").read_text())["dev_150"]), 3)
 
+    def home_files(self):
+        return {path.relative_to(self.home).as_posix() for path in self.home.rglob("*") if path.is_file()}
+
+    def test_the_first_version_is_fetched_on_the_machine(self):
+        self.assertEqual(self.job("eval_baselines", v1_adapter=None), 0, self.out.getvalue()[-3000:])
+        (merge,) = self.calls("merge_lora.py")
+        self.assertEqual(value(merge, "--adapter-dir"), f"{self.machine.resolve()}/v1_hf/adapter")
+        self.assertEqual((self.machine / "v1_hf/adapter/adapter_model.safetensors").read_text().strip(), HF_V1.replace("@", " "))
+        self.assertLessEqual({"eval/v1_v2prompt/rattlebench_1000_predictions.jsonl", "eval/v1_minimal/dev_150_summary.json"}, self.home_files())
+        self.assertFalse((self.machine / "v1_adapter").exists())
+        self.assertEqual(self.progress()["v1"], HF_V1)
+
+    def test_a_missing_first_version_costs_no_other_result(self):
+        with mock.patch.dict(os.environ, {"NO_HUB": "1"}):
+            self.assertEqual(self.job("eval_baselines", v1_adapter=None), 1)
+        self.assertEqual({value(words, "--model-label") for words in self.calls("eval_vllm.py")}, {"base_qwen35_4b"})
+        self.assertIn("eval/base_qwen35_4b/rattlebench_1000_predictions.jsonl", self.home_files())
+        self.assertEqual(len(self.progress()["failed"]), 1)
+
+    def test_dpo_stays_only_if_dev_150_gets_strictly_better(self):
+        for number, (before, after) in enumerate(((60, 61), (60, 60), (60, 59))):
+            with self.subTest(before=before, after=after):
+                self.home, self.machine = self.root / f"home{number}", self.root / f"machine{number}"
+                self.home.mkdir()
+                self.log.unlink(missing_ok=True)
+                with mock.patch.object(vast, "REMOTE_DIR", str(self.machine)):
+                    code = self.job("dpo", {"start_nothink": before, "dpo_nothink": after}, adapter=self.root / "start")
+                self.assertEqual(code, 0, self.out.getvalue()[-3000:])
+                kept = keep_dpo({"passed": before, "total": 150}, {"passed": after, "total": 150})  # the rule itself
+                gate = {"dev_150_ei": {"passed": before, "total": 150}, "dev_150_dpo": {"passed": after, "total": 150}, "kept": kept}
+                self.assertEqual((kept, self.progress()["keep_dpo"]), (after > before, gate))
+                self.assertEqual(self.progress()["best"]["adapter"], "adapters/dpo" if kept else "adapters/start")
+                self.assertEqual({value(words, "--benchmarks") for words in self.calls("eval_vllm.py")}, {"dev_150"})
+                files = self.home_files()
+                self.assertLessEqual({
+                    "adapters/dpo/adapter_model.safetensors", "adapters/dpo/adapter_config.json", "reports/dpo-report.json",
+                    "reports/dpo_merge_report.json", "eval/dpo_nothink/dev_150_summary.json", "scores.json",
+                }, files)
+                self.assertFalse([name for name in files if "merged weights" in (self.home / name).read_text()])
+
+    def test_dpo_takes_score_and_mode_from_the_history_of_the_adapter(self):
+        start = self.root / "start"
+        start.mkdir()
+        summary = {"run": {"benchmark": "dev_150"}, "scores": {"final": {"passed": 74, "total": 148}}}  # two tasks without a verdict
+        state = {"label": "s3_r3_think512", "thinking": "think", "budget": 512, "passed": 74, "total": 148, "dev_150": [summary]}
+        (start / train.HISTORY).write_text(json.dumps(state))
+        self.assertEqual(self.job("dpo", {"dpo_think512": 75}, adapter=start), 0, self.out.getvalue()[-3000:])
+        self.assertEqual([value(words, "--model-label") for words in self.calls("eval_vllm.py")], ["dpo_think512"])
+        self.assertEqual([value(words, "--out-dir").rsplit("/", 1)[1] for words in self.calls("merge_lora.py")], ["dpo"])
+        self.assertFalse(self.progress()["keep_dpo"]["kept"])  # one more proof, but 75/150 is no larger share than 74/148
+        self.assertEqual(self.progress()["best"]["label"], "s3_r3_think512")
+
+    def test_the_final_evaluation_from_an_adapter_and_from_a_merged_folder(self):
+        merged = self.root / "merged"
+        merged.mkdir()
+        (merged / "model-00001-of-00001.safetensors").write_text("merged weights")
+        (merged / "tokenizer.json").write_text("{}")
+        options = {"model_label": "v2", "thinking_mode": "think", "think_budget": 512}
+        for number, source in enumerate(({"adapter": self.root / "start"}, {"merged_dir": merged})):
+            with self.subTest(source=list(source)):
+                self.home, self.machine = self.root / f"home{number}", self.root / f"machine{number}"
+                self.home.mkdir()
+                self.log.unlink(missing_ok=True)
+                with mock.patch.object(vast, "REMOTE_DIR", str(self.machine)):
+                    self.assertEqual(self.job("eval_final", v1_adapter=None, **options, **source), 0, self.out.getvalue()[-3000:])
+                (run,) = self.calls("eval_vllm.py")
+                self.assertEqual(value(run, "--benchmarks"), train.ALL_FIVE)
+                self.assertEqual((value(run, "--thinking-mode"), value(run, "--think-budget")), ("think", "512"))
+                self.assertEqual(len(self.calls("merge_lora.py")), 1 if "adapter" in source else 0)
+                self.assertEqual(len(self.calls("recompute_scores.py")), 1)
+                files = self.home_files()
+                for benchmark in train.ALL_FIVE.split(","):
+                    self.assertLessEqual({f"eval/v2/{benchmark}_predictions.jsonl", f"eval/v2/{benchmark}_summary.json"}, files)
+                self.assertLessEqual({"scores.json", "scores.md", "progress.json"}, files)
+                self.assertFalse([name for name in files if "merged weights" in (self.home / name).read_text()])
+
+    def test_the_tool_tasks_come_home_as_one_file(self):
+        adapter = self.root / "s1b"
+        adapter.mkdir()
+        (adapter / "adapter_model.safetensors").write_text("s1b")
+        self.assertEqual(self.job("eval_s1b", v1_adapter=None, s1b_adapter=adapter, antt_gz=None), 0, self.out.getvalue()[-3000:])
+        self.assertEqual(json.loads((self.home / "reports/s1b.json").read_text()), ["v1_buggy_mask", "s1b_fixed_mask"])
+        self.assertLessEqual(
+            {"reports/tools_s1b_fixed_mask/tool_use_result.json", "reports/tools_v1_buggy_mask/tool_use_records.jsonl"}, self.home_files(),
+        )
+        self.assertFalse(self.calls("recompute_scores.py") + self.calls("eval_vllm.py"))
+        self.assertFalse(list(self.machine.rglob("model-*.safetensors")))  # both merged models are gone again
+        self.assertFalse((self.machine / "antt.gz").exists())
+
     def test_a_failed_step_is_reported_and_the_rest_comes_home(self):
         self.assertEqual(self.job("s2_sft", fail=("eval_vllm.py",)), 1)
         self.assertTrue((self.home / "adapters/s2_ep2/adapter_model.safetensors").is_file())  # hours of training are not lost
@@ -406,7 +627,7 @@ class JobTest(TemporaryFolder):
     def setUp(self):
         super().setUp()
         self.quiet()
-        self.machine = train.Job(self.root, {"stage": "s2_sft"}, 60)
+        self.machine = train.Job(self.root, train.settings_of(arguments("s2_sft")), 60)
         self.machine.work.mkdir()
 
     def test_nothing_outlives_its_command(self):
@@ -501,6 +722,8 @@ class FirstVersionMergeTest(TemporaryFolder):
         self.assertEqual(layout.lora_alpha / layout.r, LORA_ALPHA / LORA_R)  # merge_lora.py scales by the latter
         generator = torch.Generator().manual_seed(0)
         base = {key: torch.randn(3, 4, generator=generator).to(torch.bfloat16) for key in expected_qwen35_lora_keys()}
+        states = {f"model.language_model.layers.0.linear_attn.{name}": torch.randn(4, generator=generator) for name in ("A_log", "dt_bias")}
+        base |= states  # FP32 in the base model, and FP16 would round them
         (self.root / "base").mkdir()
         save_file(base, self.root / "base/model.safetensors")
         (self.root / "base/model.safetensors.index.json").write_text(json.dumps({"weight_map": dict.fromkeys(base, "model.safetensors")}))
@@ -516,6 +739,10 @@ class FirstVersionMergeTest(TemporaryFolder):
         self.assertIn("merged pairs: 128/128", done.stdout)
         merged = load_file(self.root / "out/model.safetensors")
         targets = set(expected_qwen35_lora_keys(V1_ABLATION))
+        for key, weight in merged.items():
+            self.assertEqual(weight.dtype, torch.float32 if key in states else torch.float16, key)
+        for key, weight in states.items():
+            self.assertTrue(torch.equal(merged[key], weight), key)
         for key, weight in base.items():
             expected = weight.float()
             if key in targets:
@@ -678,11 +905,20 @@ class RentalTest(TemporaryFolder):
         first, second = adapter_at(self.root / "first", V1_ABLATION), adapter_at(self.root / "second")
         plain, empty, used = self.root / "plain", self.root / "empty", self.root / "used"
         plain.write_text("not packed"), empty.touch(), used.mkdir(), (used / "earlier.json").touch()
+        chosen = adapter_at(self.root / "chosen")
+        (chosen / train.HISTORY).write_text("{}")
+        final = {"stage": "eval_final", "resume-adapter": second, "model-label": "v2", "thinking-mode": "none"}
         for options in (
             {"antt-gz": plain}, {"antt-gz": self.root / "missing"}, {"train-s1": empty}, {"out-dir": used}, {"resume-adapter": first},
-            {"vastai-bin": "no-such-client"}, {"v1-adapter": first}, {"stage": "eval_baselines"},
+            {"vastai-bin": "no-such-client"}, {"v1-adapter": first}, {"stage": "eval_baselines", "v1-hf-repo": "no-repo"},
             {"stage": "eval_baselines", "v1-adapter": second}, {"stage": "eval_baselines", "v1-adapter": first, "skip-v1": True},
             {"stage": "eval_baselines", "skip-v1": True, "resume-adapter": second}, {"stage": "s3_round"}, {"stage": "s1b", "resume-adapter": second},
+            {"pairs-file": plain}, {"stage": "dpo", "pairs-file": plain}, {"stage": "dpo", "resume-adapter": second},
+            {"stage": "dpo", "pairs-file": plain, "resume-adapter": first}, {"stage": "dpo", "pairs-file": plain, "resume-adapter": chosen, "thinking-mode": "none"},
+            {"stage": "eval_final"}, final | {"model-label": "../v2"}, final | {"thinking-mode": "think"}, final | {"merged-dir": empty},
+            final | {"think-budget": 0}, {"stage": "eval_final", "resume-adapter": second, "model-label": "v2"},
+            {"stage": "eval_final", "merged-dir": self.root, "model-label": "v2", "thinking-mode": "none"},
+            {"stage": "eval_s1b", "v1-test-split": plain}, {"stage": "eval_s1b", "v1-test-split": plain, "s1b-adapter": first},
         ):
             fake = FakeVast()
             with self.subTest(options={key: str(value)[-12:] for key, value in options.items()}):
@@ -692,6 +928,30 @@ class RentalTest(TemporaryFolder):
         fake = FakeVast()
         self.assertEqual(self.rent(fake, stage="s3_round", **{"resume-adapter": second}), 0)
         self.assertIn("resume_adapter.tgz", self.job.call_args.args[2])
+
+    def test_every_new_stage_uploads_what_it_needs_and_is_destroyed(self):
+        first, second = adapter_at(self.root / "first", V1_ABLATION), adapter_at(self.root / "second")
+        merged, pairs, split = self.root / "merged", self.root / "pairs.jsonl", self.root / "test.jsonl"
+        merged.mkdir(), (merged / "model.safetensors").touch(), pairs.write_text("{}\n"), split.write_text("{}\n")
+        final = {"stage": "eval_final", "model-label": "v2", "thinking-mode": "think", "think-budget": 256}
+        common = {"repo.tgz", "run_stage.py"}
+        for number, (options, expected) in enumerate((
+            ({"stage": "eval_baselines"}, {"antt.gz"}),
+            ({"stage": "eval_baselines", "v1-adapter": first}, {"antt.gz", "v1_adapter.tgz"}),
+            ({"stage": "dpo", "resume-adapter": second, "pairs-file": pairs}, {"antt.gz", "resume_adapter.tgz", "dpo_pairs.jsonl"}),
+            (final | {"resume-adapter": second}, {"antt.gz", "resume_adapter.tgz"}),
+            (final | {"merged-dir": merged}, {"antt.gz", "merged_model/model.safetensors"}),
+            ({"stage": "eval_s1b", "s1b-adapter": first, "v1-test-split": split}, {"v1_test.jsonl", "s1b_adapter.tgz"}),
+        )):
+            fake = FakeVast()
+            with (
+                self.subTest(options=options["stage"], number=number), mock.patch.object(vast, "verify_merged_dir") as verified,
+                mock.patch.object(eval_s1b_tools, "load_tasks") as loaded,
+            ):
+                self.assertEqual(self.rent(fake, **options, **{"out-dir": self.root / f"new{number}"}), 0, self.err.getvalue())
+                self.assertEqual(self.job.call_args.args[2].keys(), common | expected)
+                self.assertEqual((verified.called, loaded.called), ("merged-dir" in options, options["stage"] == "eval_s1b"))
+                self.assert_gone(fake)
 
 
 class PackTest(TemporaryFolder):

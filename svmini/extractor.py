@@ -601,19 +601,36 @@ def build_strict_messages(context: ExtractedContext, rules: str = ANSWER_RULES) 
 def format_strict_repair_message(error_log: str, lemmas: Sequence[str] = ()) -> str:
     """Mode 1, the single retry: the first 1600 characters of the checker's output, as in ProofBench.
 
-    `lemmas` are signatures from above the hole that the error points at. Only the search of `svmini.prover` gives any.
+    `lemmas` are signatures from above the hole that the error points at and that the first turn does not show.
     """
     log = error_log[:MAX_FEEDBACK_CHARS]
     found = "Relevant lemmas for this error:\n\n```antt\n" + "\n".join(lemmas) + "\n```\n\n" if lemmas else ""
     return f"AnTT refused this term:\n\n```\n{log}\n```\n\n{found}Correct it. The statement stays as it is.\n{ANSWER_RULES}"
 
 
-def build_strict_repair_messages(first: list[Message], answer: str, error_log: str) -> list[Message]:
+def build_strict_repair_messages(
+    first: list[Message], answer: str, error_log: str, extra_lemmas: Sequence[str] = ()
+) -> list[Message]:
+    """`extra_lemmas` come from `retrieve_error_lemmas`. Without any the retry has no block for them."""
     return [
         *first,
         {"role": "assistant", "content": answer},
-        {"role": "user", "content": format_strict_repair_message(error_log)},
+        {"role": "user", "content": format_strict_repair_message(error_log, extra_lemmas)},
     ]
+
+
+def retrieve_error_lemmas(
+    source: str, hole: str | None, shown_text: str, error_text: str, *, max_lemmas: int = 8, max_tokens: int = 512
+) -> list[str]:
+    """Signatures above the hole that share a telling word with the checker's error and that `shown_text` lacks, best first.
+
+    `source` and `hole` are those of the first prompt, so nothing at or below the hole is read, and a declaration with a
+    hole of its own gives its signature only. Of the error counts what the retry shows of it.
+    """
+    from svmini.lemma_ranker import LemmaRanker  # it is built on this module
+
+    ranker = LemmaRanker.from_source(source, hole)
+    return ranker.for_error(error_text[:MAX_FEEDBACK_CHARS], shown=shown_text, top_k=max_lemmas, max_tokens=max_tokens)
 
 
 def build_interactive_messages(context: ExtractedContext, checker_output: str, split: bool = False) -> list[Message]:
