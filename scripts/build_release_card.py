@@ -26,6 +26,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import sys
 from typing import NamedTuple
 
@@ -50,6 +51,8 @@ CARD, THREAD = "MODEL_CARD.md", "X_THREAD_DRAFT.md"
 TIME = "%Y-%m-%d %H:%M UTC"
 SERVER_CONTEXT = 8192  # as in the measurement of the memory
 SAVED_AS = {"float16": "FP16", "float32": "FP32"}  # `freeze_weights.py` refuses merged weights in any other format
+FP16_FILE = re.compile(r"(?:^|[-_.])f(?:p|loat)?16\.gguf$", re.I)
+CPU_SEARCH_MB = 5000  # a server that needs more than this has a GPU backend loaded: the measurement on a CPU stays below
 BENCHMARK_NOTES = {
     "proofbench_strict": "holes in the Nat, Int, Fin and List libraries of AnTT",
     "rattlebench_1000": "holes in the AnTT files of Rattle",
@@ -82,9 +85,18 @@ def read_proofs(path: Path, frozen_at: str) -> Proofs:
     return Proofs(data["received_at"], solved)
 
 
-def read_saved_format(manifest: Mapping) -> str | None:
-    """The format of the merged weights, from the merge report that was frozen with them. None if they were not frozen."""
-    report = manifest.get("merged", {}).get("merge_report")
+def read_saved_format(manifest: Mapping, gguf_report: Mapping | None = None) -> str | None:
+    """The format of the merged weights, from the merge report that was frozen with them.
+
+    If they were not frozen, the report of the GGUF build counts, as long as it names the frozen adapter. Else None.
+    """
+    if "merged" in manifest:
+        report = manifest["merged"].get("merge_report")
+    else:
+        report = ((gguf_report or {}).get("merged") or {}).get("merge_report")
+        frozen = manifest.get("adapter", {}).get("sha256")
+        if report is not None and (frozen is None or report.get("adapter_sha256") != frozen):
+            report = None
     if report is None:
         return None
     if report["merge_dtype"] != "float32" or report["save_dtype"] not in SAVED_AS:
@@ -116,7 +128,7 @@ class Release:
         self.inputs, self.book, self.proofs, self.links = inputs, book, proofs, links
         self.weights, self.search, self.published = inputs.weights, inputs.search, inputs.published
         self.frozen_at = inputs.manifest["frozen_at"]
-        self.saved_as = read_saved_format(inputs.manifest)
+        self.saved_as = read_saved_format(inputs.manifest, inputs.gguf_report)
         self.strict = strict
         self.before = "v1" if "v1" in strict else "base"
         self.old, self.new = strict[self.before].final, strict["v2"].final
@@ -153,9 +165,10 @@ def listed(items: Sequence[str]) -> str:
 
 def search_line(release: Release) -> str:
     search = release.search
-    return (
-        f"separate protocol, with proof search on the CPU and up to {search.max_checks} checker runs per hole: {search.solved}" if search else ""
-    )
+    if not search:
+        return ""
+    how = "recursive hole-search" if (search.peak_rss_mb and search.peak_rss_mb > CPU_SEARCH_MB) else "proof search on the CPU"
+    return f"separate protocol, with {how} and up to {search.max_checks} checker runs per hole: {search.solved}"
 
 
 def hard_line(release: Release) -> str:
@@ -281,7 +294,10 @@ def before_posting(release: Release) -> list[str]:
     if release.inputs.mask_fix is None:
         found.append("There is no `--s1b-json`, so post 3 gives no score for the fixed mask.")
     if release.saved_as is None:
-        found.append("The freeze manifest has no merged weights (`freeze_weights.py --merged-dir`), so the card does not say how they were merged.")
+        found.append(
+            "Neither the freeze manifest (`freeze_weights.py --merged-dir`) nor a `--gguf-report` for the frozen adapter has a merge report, "
+            "so the card does not say how they were merged."
+        )
     return [*found, "Quote the reply of @r4hu1k with post 1, and attach `demo_prove_cpu.mp4` and `hero_proofbench.png`."]
 
 
@@ -357,12 +373,15 @@ def strict_section(release: Release) -> str:
 
 def search_section(release: Release) -> str:
     search = release.search
+    gpu_sweep = bool(search.peak_rss_mb and search.peak_rss_mb > CPU_SEARCH_MB)
+    kind = "hole search" if gpu_sweep else "CPU search"
+    system = f"{BENCH_LABELS['v2']} + `svmini prove`" if gpu_sweep else f"{BENCH_LABELS['v2']} + `svmini prove` (CPU)"
     return "\n\n".join([
-        f"### ProofBench, track 2: CPU search with at most {search.max_checks} checks",
+        f"### ProofBench, track 2: {kind} with at most {search.max_checks} checks",
         "This is a separate protocol. The checker answers during the search, and the prompt shows the file above a hole with its earlier "
         "proofs in place. Do not compare it with track 1.",
         table(("System", "Closed", "Closed by splitting the goal", "Run"), [(
-            f"{BENCH_LABELS['v2']} + `svmini prove` (CPU)", search.solved, search.decomposed, f"`{search.model_label}`, llama-server")]),
+            system, search.solved, search.decomposed, f"`{search.model_label}`, llama-server")]),
     ])
 
 
@@ -461,7 +480,8 @@ def model_section(release: Release) -> str:
         f"- **LoRA:** r={LORA_R}, alpha={LORA_ALPHA}, dropout {LORA_DROPOUT}, on {len(LORA_TARGET_MODULES)} projections: "
         f"{', '.join(f'`{name}`' for name in LORA_TARGET_MODULES)}. With the DeltaNet mixers that makes {EXPECTED_LORA_PAIR_COUNT} adapter pairs "
         "on all layers. The vision and MTP parts are not trained.",
-        f"- **Data:** masked holes from the open source libraries of Rattle at `{RATTLE_COMMIT}`, each accepted by `antt`, and a small share of the "
+        f"- **Data:** masked holes from the open source libraries of Rattle at `{RATTLE_COMMIT}` (standalone holes checked by `antt`, "
+        f"Rattle-build proofs taken from the pinned commit), and a small share of the "
         f"v1 data for Lean and tools.{loop} No row was written by a teacher model. Tasks of the benchmarks are excluded by "
         "`scripts/check_leakage.py`.",
         *([merge] if release.saved_as else []),
@@ -527,6 +547,41 @@ sha256sum -c benchmarks/{FROZEN_LIST}
 Every number of this card is read from these files by `scripts/build_release_card.py`."""
 
 
+def strict_weights(release: Release) -> str | None:
+    """What was measured under the strict protocol, if that was not the frozen file."""
+    title, frozen, run = "**Weights behind the strict score.**", release.weights.name, release.strict["v2"].run
+    if run["backend"] == "vllm":
+        return f"{title} It was measured with vLLM, and not with the GGUF file. The GGUF file may score lower."
+    used = Path(run["model"]).name
+    if used == frozen:
+        return None
+    what = f"the unquantized FP16 weights (`{used}`)" if FP16_FILE.search(used) else f"`{used}`"
+    text = f"{title} The strict scores of track 1 were measured on {what}, and not on the frozen file `{frozen}`, which may score differently."
+    checks = [
+        f"on dev_150 ({result.final})"
+        for role in ("q4", "hybrid", "q5") for result in release.book.by_mode(role, "dev_150").values()
+        if result.final and Path(result.run["model"]).name == frozen
+    ]
+    if release.search and release.search.model and Path(release.search.model).name == frozen:
+        checks.append("in the search of track 2")
+    return f"{text} The frozen file itself was checked {listed(checks)}." if checks else text
+
+
+def search_hardware(release: Release) -> str | None:
+    """Where the search ran, if its memory shows that this was not the CPU alone."""
+    search = release.search
+    if not search or not search.peak_rss_mb or search.peak_rss_mb <= CPU_SEARCH_MB:
+        return None
+    file = "the frozen GGUF file" if search.model and Path(search.model).name == release.weights.name else f"`{search.model_label}`"
+    measured = (
+        " The memory and the speed in `gguf_build_report.json` were measured on the CPU alone (`-ngl 0`)." if release.weights.ram_gb else ""
+    )
+    return (
+        f"**Hardware of the search.** The sweep of track 2 over {search.solved.total} tasks ran {file} in `llama-server` with GPU offload, to save "
+        f"time, and reached {search.peak_rss_mb * 1024**2 / 1e9:.1f} GB of memory. `svmini prove` on a single file needs no GPU, but takes longer without one.{measured}"
+    )
+
+
 def limitations(release: Release) -> str:
     book, published, items = release.book, release.published, []
     if published:
@@ -550,8 +605,7 @@ def limitations(release: Release) -> str:
             "**Two protocols.** The score of the CPU search is no strict score. The search may ask the checker, and it sees the proofs above a hole, "
             "which track 1 hides."
         )
-    if release.strict["v2"].run["backend"] == "vllm":
-        items.append("**Weights behind the strict score.** It was measured with vLLM, and not with the GGUF file. The GGUF file may score lower.")
+    items += [item for item in (search_hardware(release), strict_weights(release)) if item]
     sdk = book.get("v2", "rat_sdk")
     if sdk and sdk.unscored:
         items.append(

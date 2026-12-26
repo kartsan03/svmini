@@ -5,6 +5,7 @@ import contextlib
 import copy
 import csv
 from functools import lru_cache
+import hashlib
 import importlib.util
 import io
 import json
@@ -22,13 +23,14 @@ import xml.etree.ElementTree as ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for `python3 -m unittest tests/test_release_assets.py`
 
-from support import REPO_ROOT
+from support import REPO_ROOT, needs_sources
 
 import build_release_card
 from eval_track2_search import summarize as summarize_search
 import hygiene_check
 import make_charts
 from make_charts import Rate, Refused
+import package_release_dataset
 import render_demo_video
 
 from svmini.constants import DELTANET_LAYERS, EXPECTED_LORA_PAIR_COUNT, LORA_TARGET_MODULES
@@ -38,7 +40,8 @@ from svmini.prover import TRACE_SCHEMA, FileResult, HoleResult
 HAVE_PILLOW = importlib.util.find_spec("PIL") is not None
 needs_pillow = unittest.skipUnless(HAVE_PILLOW, "Pillow is not installed")
 OWN_FILES = (
-    "scripts/make_charts.py", "scripts/render_demo_video.py", "scripts/build_release_card.py", "tests/test_release_assets.py",
+    "scripts/make_charts.py", "scripts/render_demo_video.py", "scripts/build_release_card.py", "scripts/package_release_dataset.py",
+    "tests/test_release_assets.py",
 )
 # Every banned word is assembled at run time, so that this file passes the scan itself.
 WORDS = {
@@ -961,6 +964,82 @@ class CardTests(Workspace):
     def test_weights_that_were_saved_in_bf16_are_refused(self) -> None:
         self.refused("saved as bfloat16", "--freeze-manifest", self.save("saved.json", manifest_json("bfloat16")))
 
+    def test_the_merge_report_of_the_gguf_build_counts_for_the_frozen_adapter(self) -> None:
+        def build(adapter: str | None, dtype: str = "float16", **change: str) -> list[object]:
+            manifest, report = manifest_json(), report_json()
+            report["merged"] = manifest_json(dtype)["merged"]
+            report["merged"]["merge_report"] |= change
+            manifest.pop("merged")  # `freeze_weights.py` ran without --merged-dir
+            if adapter:
+                manifest["adapter"] = {"pairs": EXPECTED_LORA_PAIR_COUNT, "sha256": adapter}
+            return ["--freeze-manifest", self.save("saved.json", manifest), "--gguf-report", self.save("built.json", report)]
+
+        for dtype, name in (("float16", "FP16"), ("float32", "FP32")):
+            card, thread = self.build(*build("a7" * 32, dtype))
+            self.assertIn(f"the merged weights are saved as {name}.", card)
+            self.assertNotIn("how they were merged", thread)
+        for adapter in ("b8" * 32, None):  # another adapter, or none that could be compared
+            card, thread = self.build(*build(adapter))
+            self.assertNotIn("**Merge:**", card)
+            self.assertIn("so the card does not say how they were merged", thread.split("## Before posting")[1])
+        (self.out / "MODEL_CARD.md").unlink()
+        (self.out / "X_THREAD_DRAFT.md").unlink()
+        self.out.rmdir()
+        self.refused("saved as bfloat16", *build("a7" * 32, "bfloat16"))
+        self.refused("merged in float16", *build("a7" * 32, merge_dtype="float16"))
+
+    def with_v2(self, model: str, backend: str = "openai") -> dict:
+        """The scores, with v2 run on the given file."""
+        scores = scores_json()
+        for run in scores["runs"]:
+            if run["folder"] == "v2":
+                for entry in run["benchmarks"].values():
+                    entry["run"] |= {"backend": backend, "model": model}
+        return scores
+
+    def test_strict_scores_of_other_weights_than_the_frozen_file_are_disclosed(self) -> None:
+        frozen, title = manifest_json()["files"][0]["name"], "**Weights behind the strict score.**"
+        for model, said in (
+            ("v2_f16.gguf", "measured on the unquantized FP16 weights (`v2_f16.gguf`), and not on the frozen file"),
+            ("merged/model-F16.gguf", "measured on the unquantized FP16 weights (`model-F16.gguf`), and not on the frozen file"),
+            ("v2_q8.gguf", "measured on `v2_q8.gguf`, and not on the frozen file"),
+        ):
+            with self.subTest(model=model):
+                card, _ = self.build(scores=self.with_v2(model))
+                limits = card.split("## LIMITATIONS")[1]
+                self.assertEqual(limits.count(title), 1)
+                self.assertIn(said, limits)
+                self.assertNotIn("measured with vLLM", limits)
+                self.assertNotIn("The frozen file itself was checked", limits)  # nothing in these inputs shows it
+        self.assertNotIn(title, self.build(scores=self.with_v2(frozen))[0])
+
+        scores, search = self.with_v2("v2_f16.gguf"), search_json()
+        search["run"]["model"] = frozen
+        scores["runs"].append(scored_run("v2_q4_k_m_imatrix", {"dev_150": 41}, backend="openai", model=frozen))
+        scores["runs"] = [run for run in scores["runs"] if run["folder"] in ("base", "v1", "v2", "v2_q4_k_m_imatrix")]
+        card, _ = self.build("--track2-json", self.save("searched.json", search), scores=scores)
+        self.assertIn("The frozen file itself was checked on dev_150 (41/90) and in the search of track 2.", card)
+
+    def test_a_search_with_gpu_offload_is_disclosed(self) -> None:
+        title = "**Hardware of the search.**"
+        self.assertEqual(self.inputs().search.peak_rss_mb, 3300.0)
+        self.assertNotIn(title, self.build()[0])  # as much as on a CPU
+        self.assertNotIn(title, self.build(search=None)[0])
+        search = search_json()
+        search["cost"]["peak_rss_mb"] = 8143.5  # MiB
+        search["run"]["model"] = manifest_json()["files"][0]["name"]
+        card, _ = self.build("--track2-json", self.save("searched.json", search))
+        limits = card.split("## LIMITATIONS")[1]
+        for text in (
+            title, "ran the frozen GGUF file in `llama-server` with GPU offload", "reached 8.5 GB of memory", "`svmini prove` on a single file needs no GPU",
+            "`gguf_build_report.json` were measured on the CPU alone (`-ngl 0`)",
+        ):
+            self.assertIn(text, limits)
+        del search["cost"]  # summaries of older runs
+        path = self.save("searched.json", search)
+        self.assertIsNone(make_charts.read_search(path).peak_rss_mb)
+        self.assertNotIn(title, self.build("--track2-json", path)[0])
+
     def test_the_card_is_complete(self) -> None:
         card, thread = self.build("--repo-url", "https://example.org/svmini", "--hf-repo", "someone/SVMini-4B-v2", "--dataset-url", "https://example.org/data")
         self.assertTrue(card.startswith("---\nlicense: apache-2.0\nbase_model: Qwen/Qwen3.5-4B\n"))
@@ -1009,6 +1088,92 @@ class CardTests(Workspace):
         for rule, word in WORDS.items():
             with self.subTest(rule=rule):
                 self.refused(rule, "--dataset-url", f"https://example.org/ {word} x")
+
+
+@needs_sources
+class DatasetTests(Workspace):
+    """The packed training data. The records are small, the frozen benchmarks that they are compared with are the real ones."""
+
+    def record(self, number: int, bucket: str = "pure_antt", **fields: object) -> dict:
+        return {
+            "id": f"s1/{bucket}/{number}", "bucket": bucket, "antt_verified": bucket == "pure_antt", "verification_source": "antt_hole",
+            "messages": [{"role": "user", "content": f"Close hole {number}."}, {"role": "assistant", "content": f"refl {{x = {number}}}"}],
+        } | fields
+
+    def lines(self, name: str, records: list[dict]) -> Path:
+        path = self.folder / name
+        path.write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
+        return path
+
+    def pack(self, *options: object) -> tuple[int, str]:
+        return self.run_main(package_release_dataset, ["--out-dir", self.out, *options])
+
+    def test_a_clean_corpus_is_packed_with_exact_counts(self) -> None:
+        records = [self.record(number) for number in range(3)]
+        records.append(self.record(3, "rattle_proof", verification_source="pinned_rattle_3237c1496", path="antt/third_party/cubical/src/Some.antt"))
+        first = self.lines("s1.jsonl", records)
+        second = self.lines("round.jsonl", [records[0], self.record(9, "s3_ei", verified=True)])
+        manifest = {
+            "train_sha256": hashlib.sha256(first.read_bytes()).hexdigest(), "records": 4, "tokens": {"total": 1234},
+            "buckets": {"pure_antt": {"count": 3}, "rattle_proof": {"count": 1}},
+        }
+        code, output = self.pack("--s1-file", first, "--s3-file", second, "--s1-manifest", self.save("s1_manifest.json", manifest))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(
+            sorted(path.name for path in self.out.iterdir()),
+            ["DATASET_CARD.md", "NOTICE", "SHA256SUMS.txt", "train_s1.jsonl", "train_s3_r1.jsonl"],
+        )
+        for name, source in (("train_s1.jsonl", first), ("train_s3_r1.jsonl", second), ("NOTICE", REPO_ROOT / "benchmarks" / "NOTICE")):
+            self.assertEqual((self.out / name).read_bytes(), source.read_bytes())
+        sums = dict(reversed(line.split("  ")) for line in (self.out / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines())
+        self.assertEqual(sums, {
+            path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in self.out.iterdir() if path.name != "SHA256SUMS.txt"
+        })
+        card = (self.out / "DATASET_CARD.md").read_text(encoding="utf-8")
+        for text in (
+            "license: apache-2.0", "The 6 conversations", "the number of teacher models is 0", "| `pure_antt` | 3 | 75.0% |", "| `rattle_proof` | 1 | 25.0% |",
+            "| `s3_ei` | 1 | 50.0% |", "it has 1,234 tokens", "accepted the answer of 3 records", "1 more are proofs of Rattle programs",
+            "1 of them are repeated from `train_s1.jsonl`", "found 0 leaks in these 6 records", "## Decontamination", "1 records quote files under a `third_party`",
+        ):
+            self.assertIn(text, card)
+        self.assertEqual(make_charts.public_problems("card", card), [])
+        code, output = self.pack("--s1-file", first)
+        self.assertEqual((code, "out is not empty" in output), (2, True), output)
+
+    def test_only_the_first_file_is_needed(self) -> None:
+        code, output = self.pack("--s1-file", self.lines("s1.jsonl", [self.record(1)]))
+        self.assertEqual(code, 0, output)
+        self.assertFalse((self.out / "train_s3_r1.jsonl").exists())
+        self.assertNotIn("s3_r1", (self.out / "DATASET_CARD.md").read_text(encoding="utf-8"))
+
+    def test_what_must_not_be_published_is_refused(self) -> None:
+        clean, dev = self.record(1), load_frozen("dev_150").rows[0]
+        private = bytes.fromhex("2f6f70742f64655f6c61622f78").decode()
+
+        def answer(text: str) -> dict:
+            return self.record(2, messages=[{"role": "assistant", "content": text}])
+
+        for pattern, record in (
+            ("train_s1.jsonl:2: legacy project name", answer(f"see {WORDS['legacy project name']}")),
+            ("train_s1.jsonl:2: other fine-tune name", answer(f"see {WORDS['other fine-tune name']}")),
+            ("train_s1.jsonl:2: private path", answer(f"see {private}")),
+            ("train_s1.jsonl:2: authorship note", answer(f"see\n{WORDS['authorship note']}-generated")),  # only visible once decoded
+            ("train_s1.jsonl:2: names a teacher model", self.record(2, teacher_model="another-model")),
+            ("train_s1.jsonl: [1-9][0-9]* leaks", self.record(2, name=dev["name"], signature=dev["signature"], path=dev["path"], repo="rattle")),
+            ("train_s1.jsonl:2: a record needs a bucket", {"messages": clean["messages"]}),
+        ):
+            with self.subTest(pattern=pattern):
+                code, output = self.pack("--s1-file", self.lines("s1.jsonl", [clean, record]))
+                self.assertEqual(code, 2, output)
+                self.assertRegex(output, pattern)
+                self.assertFalse(self.out.exists())
+        with self.subTest("a later file"):
+            code, output = self.pack("--s1-file", self.lines("s1.jsonl", [clean]), "--s3-file", self.lines("r.jsonl", [answer(f"see {private}")]))
+            self.assertEqual((code, "train_s3_r1.jsonl:1: private path" in output, self.out.exists()), (2, True, False), output)
+        with self.subTest("another manifest"):
+            manifest = {"train_sha256": "0" * 64, "records": 1, "buckets": {"pure_antt": {"count": 1}}, "tokens": {"total": 1}}
+            code, output = self.pack("--s1-file", self.lines("s1.jsonl", [clean]), "--s1-manifest", self.save("m.json", manifest))
+            self.assertEqual((code, "describes another file" in output, self.out.exists()), (2, True, False), output)
 
 
 class GateTests(unittest.TestCase):

@@ -322,6 +322,8 @@ class Search(NamedTuple):
     max_checks: int
     decomposed: int
     model_label: str
+    model: str | None = None  # the file that was searched with
+    peak_rss_mb: float | None = None  # of the checker and the model server together
 
 
 def read_search(path: Path) -> Search:
@@ -335,7 +337,10 @@ def read_search(path: Path) -> Search:
     solved = read_rate(data["scores"]["solved"], path.name)
     if solved is None or solved.total != data["benchmark_tasks"]:
         raise Refused(f"{path.name}: the score does not cover the benchmark")
-    return Search(solved, data["run"]["search"]["max_checks"], data["scores"]["solved_via_decomposition"], data["run"]["model_label"])
+    return Search(
+        solved, data["run"]["search"]["max_checks"], data["scores"]["solved_via_decomposition"], data["run"]["model_label"],
+        data["run"].get("model"), data.get("cost", {}).get("peak_rss_mb"),
+    )
 
 
 class Weights(NamedTuple):
@@ -395,6 +400,7 @@ class Inputs(NamedTuple):
     weights: Weights | None
     mask_fix: MaskFix | None
     manifest: Mapping | None
+    gguf_report: Mapping | None = None
 
 
 def add_input_arguments(parser: argparse.ArgumentParser) -> None:
@@ -418,7 +424,7 @@ def load_inputs(args: argparse.Namespace) -> Inputs:
         return None if path is None else json.loads(path.read_text(encoding="utf-8"))
 
     chosen = dict(item.partition("=")[::2] for item in args.run)
-    manifest = load(args.freeze_manifest)
+    manifest, gguf_report = load(args.freeze_manifest), load(args.gguf_report)
     if args.gguf_report and manifest is None:
         raise Refused("--gguf-report needs --freeze-manifest")
     book = ScoreBook(load(args.scores_json), chosen, read_extras(args.extra_baseline))
@@ -430,8 +436,8 @@ def load_inputs(args: argparse.Namespace) -> Inputs:
     if len(totals) > 1:
         raise Refused(f"ProofBench scores of different sizes: {sorted(totals)}")
     return Inputs(
-        book, published, search, read_weights(manifest, load(args.gguf_report), args.gguf_name) if manifest else None,
-        read_mask_fix(args.s1b_json) if args.s1b_json else None, manifest,
+        book, published, search, read_weights(manifest, gguf_report, args.gguf_name) if manifest else None,
+        read_mask_fix(args.s1b_json) if args.s1b_json else None, manifest, gguf_report,
     )
 
 
@@ -706,16 +712,17 @@ def hero(inputs: Inputs, colors: Mapping[str, str], fonts: Fonts) -> Canvas | No
         x, width = 1160, 340
         canvas.rect(1128, 206, 400, 644, "panel", 18)
         canvas.rect(x, 250, 36, 8, "search", 4)
-        name = f"{MODEL} v2 + svmini prove (CPU)"
+        gpu_sweep = bool(search.peak_rss_mb and search.peak_rss_mb > 5000)
+        name = f"{MODEL} v2 + svmini prove" if gpu_sweep else f"{MODEL} v2 + svmini prove (CPU)"
         canvas.text(x, 300, name, canvas.fit(name, 24, width, bold=True), bold=True)
-        note = f"Separate protocol · local CPU search ≤{search.max_checks} checks"
+        note = f"Separate protocol · hole-search ≤{search.max_checks} checks" if gpu_sweep else f"Separate protocol · local CPU search ≤{search.max_checks} checks"
         canvas.text(x, 332, note, canvas.fit(note, 20, width), "soft")
         number = str(search.solved.passed)
         canvas.text(x - 3, 452, number, 92, bold=True)
         canvas.text(x + canvas.measure(number, 92, bold=True) + 8, 452, f"/{search.solved.total}", 34, "soft", bold=True)
         canvas.rect(x, 484, width, 14, "grid", 7)
         canvas.rect(x, 484, width * search.solved.passed / search.solved.total, 14, "search", 7)
-        facts = ["CPU only", "no teacher model"]
+        facts = ["runs on CPU" if gpu_sweep else "CPU only", "no teacher model"]
         if inputs.weights:
             memory = [f"{inputs.weights.ram_gb:.1f} GB RAM"] if inputs.weights.ram_gb else []
             facts = [f"{inputs.weights.size} GGUF", *memory, *facts]

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -937,6 +938,18 @@ class CommandTest(unittest.TestCase):
 
 
 # ---- the evaluation
+
+
+class ModuleTest(unittest.TestCase):
+    def test_the_package_runs_as_a_module(self):
+        """`python3 -m svmini` is the installed command, for a checkout that was never installed."""
+        for arguments, shown in ((["--version"], "svmini "), (["prove", "--help"], "--max-checks")):
+            with self.subTest(arguments=arguments):
+                done = subprocess.run(
+                    [sys.executable, "-m", "svmini", *arguments], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(shown, done.stdout)
 
 
 class Track2Test(unittest.TestCase):
