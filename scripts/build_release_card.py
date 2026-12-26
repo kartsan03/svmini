@@ -601,8 +601,9 @@ def limitations(release: Release) -> str:
             "a larger token budget may give a higher score."
         )
     if release.search:
+        kind = "hole search" if (release.search.peak_rss_mb and release.search.peak_rss_mb > CPU_SEARCH_MB) else "CPU search"
         items.append(
-            "**Two protocols.** The score of the CPU search is no strict score. The search may ask the checker, and it sees the proofs above a hole, "
+            f"**Two protocols.** The score of the {kind} is no strict score. The search may ask the checker, and it sees the proofs above a hole, "
             "which track 1 hides."
         )
     items += [item for item in (search_hardware(release), strict_weights(release)) if item]

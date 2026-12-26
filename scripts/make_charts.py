@@ -452,12 +452,12 @@ def scenario(strict: Rate, search: Rate | None) -> str:
 
 FAMILIES = {
     "sans": ("Inter", "Geist", "DejaVuSans", "LiberationSans", "Arial"),
-    "mono": ("JetBrainsMono", "GeistMono", "DejaVuSansMono", "LiberationMono", "Menlo"),
+    "mono": ("JetBrainsMono", "GeistMono", "DejaVuSansMono", "LiberationMono", "Menlo", "DejaVuSans"),
 }
 FONT_FOLDERS = ("/usr/share/fonts", "/usr/local/share/fonts", "~/.local/share/fonts", "~/.fonts", "/Library/Fonts", "/System/Library/Fonts")
 SVG_FAMILIES = {
     "sans": "Inter, Geist, 'Helvetica Neue', Arial, 'DejaVu Sans', sans-serif",
-    "mono": "'JetBrains Mono', 'Geist Mono', Menlo, 'DejaVu Sans Mono', monospace",
+    "mono": "'JetBrains Mono', 'Geist Mono', Menlo, 'DejaVu Sans Mono', 'DejaVu Sans', monospace",
 }
 
 

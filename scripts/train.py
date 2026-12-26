@@ -661,6 +661,9 @@ def run_training(cfg: dict[str, Any], args: argparse.Namespace, rows: list[dict[
 
     def checkpoint_if_due(state: TrainState) -> None:
         if time.monotonic() - last_checkpoint >= cfg["checkpoint_minutes"] * 60:
+            # In FP16 on T4, GradScaler may skip step 1 while backing off its initial scale; defer the periodic save until an update lands.
+            if any(".lora_B." in name and not p.detach().any() for name, p in model.named_parameters()):
+                return
             checkpoint(state, f"checkpoint-{state.step}")
 
     state = train_loop(
