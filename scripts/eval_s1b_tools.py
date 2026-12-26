@@ -16,6 +16,9 @@ comparison. Then both results become the file that make_charts.py and build_rele
     python3 scripts/eval_s1b_tools.py --combine-buggy runs/eval/v1_tools/tool_use_result.json \
         --combine-fixed runs/eval/s1b_tools/tool_use_result.json --out-s1b-json s1b.json
 
+Beside the verdicts, a result counts the tasks with a valid tool call and the valid calls. A call is valid if a tool accepted it. Older results
+have no such counts: with `--test-split`, `--combine-*` takes them from the `tool_use_records.jsonl` in the same folder.
+
 The recorded trace of the first version comes from its Q4_K_M file. For a comparison of the masks alone, serve S1b in the same format.
 
 The rule. A model gets the goal and up to 8 turns at temperature 0, 512 tokens each, with the think block closed. A turn is one JSON
@@ -59,7 +62,7 @@ for entry in (REPO_ROOT, REPO_ROOT / "scripts", REPO_ROOT / "tests"):  # build_s
         sys.path.insert(0, str(entry))
 
 from build_s1b_corpus import _TOOL_REMARK as TOOL_REMARK
-from make_charts import Refused, public_problems, read_mask_fix, read_rate
+from make_charts import Rate, Refused, public_problems, read_mask_fix, read_rate, read_valid_calls
 
 from svmini.constants import BASE_MODEL_ID, BASE_MODEL_REVISION
 from svmini.corpus import sanitize_legacy
@@ -1108,15 +1111,33 @@ EXPECTED_KEYS = {
 }
 
 
-def grade(task: Json, tool_calls: Sequence[Json], raw_response: str) -> str | None:
-    """Why the task is not solved, or None if it is. The calls are carried out once more, on a fresh state."""
-    expected, desk, plan = task["expected"], Desk(task), plan_of(raw_response)
-    world, target = desk.world, task["input"]["goal"]["market_id"]
+def carry_out(task: Json, tool_calls: Sequence[Json]) -> Desk:
+    """The desk of a task after the calls, on a fresh state. A refused call does not count as succeeded."""
+    desk = Desk(task)
     for call in tool_calls:
         try:
             desk.call(call["tool"], call["args"])
         except Refusal:
             pass
+    return desk
+
+
+def tool_calls_stats(tasks: Sequence[Json], records: Iterable[Json]) -> Json:
+    """In how many tasks a tool accepted a call, how many calls were accepted, and how many were made."""
+    calls = {record["id"]: record["tool_calls"] for record in records}
+    if calls.keys() != {task["id"] for task in tasks}:
+        raise ValueError(f"the records are not those of the {len(tasks)} tasks")
+    valid = [carry_out(task, calls[task["id"]]).succeeded for task in tasks]
+    return {
+        "tasks_with_valid_call": {"passed": sum(count > 0 for count in valid), "total": len(tasks)}, "valid_calls": sum(valid),
+        "total_calls": sum(map(len, calls.values())),
+    }
+
+
+def grade(task: Json, tool_calls: Sequence[Json], raw_response: str) -> str | None:
+    """Why the task is not solved, or None if it is. The calls are carried out once more, on a fresh state."""
+    expected, desk, plan = task["expected"], carry_out(task, tool_calls), plan_of(raw_response)
+    world, target = desk.world, task["input"]["goal"]["market_id"]
     actions = [item["action"] for item in plan]
     if desk.succeeded + len(plan) > desk.max_steps:
         return f"steps: {desk.succeeded} calls and {len(plan)} operations are more than {desk.max_steps}"
@@ -1181,7 +1202,7 @@ def write_result(out_dir: Path, tasks: Sequence[Json], answers: Iterable[Json], 
         return reason.split(":")[0] if reason and public_problems(RESULT_FILE, reason) else reason
 
     result = {
-        "schema": RESULT_SCHEMA, **score, "run": run,
+        "schema": RESULT_SCHEMA, **score, "run": run, "tool_calls_stats": tool_calls_stats(tasks, records),
         "by_plan": {plan: rate(record["passed"] for record in records if " > ".join(record["expected_actions"]) == plan) for plan in plans},
         "unsolved_because": dict(Counter(record["reason"].split(":")[0] for record in records if not record["passed"]).most_common()),
         "tasks": [{"id": record["id"], "passed": record["passed"], "reason": public(record["reason"])} for record in records],
@@ -1197,12 +1218,25 @@ def write_result(out_dir: Path, tasks: Sequence[Json], answers: Iterable[Json], 
 # ---- the comparison
 
 
-def combine(buggy: Path, fixed: Path, out: Path) -> Json:
-    """The file for `--s1b-json`. It holds the two scores, and which runs and tasks they come from."""
+def stats_beside(result: Path, score: Rate, solved: Mapping[str, bool] | None, test_split: Path | None) -> Json | None:
+    """The counts for a result without them, from the records in its folder. None if there are no records or no split."""
+    path = result.with_name(RECORDS_FILE)
+    if test_split is None or not path.is_file():
+        return None
+    records = list(read_jsonl(path))
+    verdicts = {record["id"]: record["passed"] for record in records}
+    if len(verdicts) != len(records) or sum(verdicts.values()) != score.passed or solved not in (None, verdicts):
+        raise Refused(f"{path.name} beside {result.name} does not hold the records of this result")
+    return tool_calls_stats(load_tasks(test_split), records)
+
+
+def combine(buggy: Path, fixed: Path, out: Path, test_split: Path | None = None) -> Json:
+    """The file for `--s1b-json`. It holds the two scores, the valid calls if both runs have them, and which runs and tasks they come from."""
     sources = {"buggy_mask": buggy, "fixed_mask": fixed}
     data = {key: json.loads(path.read_text(encoding="utf-8")) for key, path in sources.items()}
     combined: Json = {}
     solved = {}
+    stats = {}
     for key, value in data.items():
         score = read_rate(value, f"{sources[key].name}/{key}")
         if score is None or score.total != TASKS:
@@ -1213,11 +1247,19 @@ def combine(buggy: Path, fixed: Path, out: Path) -> Json:
             solved[key] = {row["id"]: row["passed"] for row in rows}
             if len(solved[key]) != TASKS or sum(solved[key].values()) != score.passed:
                 raise Refused(f"{sources[key].name}: its tasks do not add up to its score")
+        found = value.get("tool_calls_stats") if isinstance(value, dict) else None
+        if found is None:
+            found = stats_beside(sources[key], score, solved.get(key), test_split)
+        if found is not None:
+            stats[key] = read_valid_calls(found["tasks_with_valid_call"], found["valid_calls"], f"{sources[key].name}/{key}", TASKS)
     runs = {key: value["run"] for key, value in data.items() if isinstance(value, dict) and "run" in value}
     if len(solved) == 2 and solved["buggy_mask"].keys() != solved["fixed_mask"].keys():
         raise Refused("the two results are about different tasks")
     if len({run["test_split_sha256"] for run in runs.values()}) > 1:
         raise Refused("the two results come from different splits")
+    if len(stats) == 2:
+        combined["tasks_with_valid_call"] = {key: {"passed": tasks.passed, "total": tasks.total} for key, (tasks, _) in stats.items()}
+        combined["valid_calls"] = {key: calls for key, (_, calls) in stats.items()}
     if len(solved) == 2:
         before, after = solved["buggy_mask"], solved["fixed_mask"]
         combined["gained"] = sorted(name for name in after if after[name] and not before[name])
@@ -1240,7 +1282,7 @@ def parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     split = os.environ.get("SVMINI_V1_TEST_SPLIT")
     parser.add_argument("--test-split", type=Path, default=Path(split) if split else None,
-                        help="test.jsonl of the first version's benchmark (default: $SVMINI_V1_TEST_SPLIT)")
+                        help="test.jsonl of the first version's benchmark (default: $SVMINI_V1_TEST_SPLIT); optional for --combine-*")
     parser.add_argument("--backend", choices=("vllm", "openai"), default="vllm")
     parser.add_argument("--api-base", default="http://127.0.0.1:8080", help="server for --backend openai")
     parser.add_argument("--parallel", type=int, default=4, help="requests at a time for --backend openai")
@@ -1296,7 +1338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_arguments(argv)
     try:
         if args.combining:
-            combined = combine(args.combine_buggy, args.combine_fixed, args.out_s1b_json)
+            combined = combine(args.combine_buggy, args.combine_fixed, args.out_s1b_json, args.test_split)
             print(" -> ".join(f"{combined[key]['passed']}/{combined[key]['total']}" for key in ("buggy_mask", "fixed_mask")))
             return 0
         tasks, run = load_tasks(args.test_split), run_of(args)

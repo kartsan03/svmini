@@ -416,25 +416,127 @@ class EvaluatorTests(SplitTest):
         with mock.patch.dict(os.environ, {"SVMINI_V1_TEST_SPLIT": str(self.split)}):
             self.assertEqual(tools.parse_arguments(["--model", "m", "--model-label", "x", "--out-dir", "o"]).test_split, self.split)
 
-    def trace(self, name: str, solved: int) -> Path:
-        """A recorded trace of the first version, with its header and its old name."""
+    def trace(self, name: str, solved: int, calls=reads) -> Path:
+        """A recorded trace of the first version, with its header and its old name. `calls` gives the calls to a task."""
         rows = [{"kind": "trace_header", "model": OLD}]
         for number, task in enumerate(self.tasks):
             plan = final(correct_plan(task)) if number < solved else say(READ)
-            rows.append({"family": "tool_use", "task_id": task["id"], "tool_calls": reads(task), "raw_response": plan})
+            rows.append({"family": "tool_use", "task_id": task["id"], "tool_calls": calls(task), "raw_response": plan})
         path = self.folder / name
         path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
         return path
 
-    def regrade(self, label: str, solved: int) -> Path:
+    def regrade(self, label: str, solved: int, calls=reads) -> Path:
         out = self.folder / label
-        code, output = run_main(tools, ["--test-split", self.split, "--regrade-trace", self.trace(f"{label}.jsonl", solved), "--model-label",
+        code, output = run_main(tools, ["--test-split", self.split, "--regrade-trace", self.trace(f"{label}.jsonl", solved, calls), "--model-label",
                                         label, "--out-dir", out])
         self.assertEqual(code, 0, output)
         return out / tools.RESULT_FILE
 
-    def combine(self, buggy: Path, fixed: Path) -> tuple[int, str]:
-        return run_main(tools, ["--combine-buggy", buggy, "--combine-fixed", fixed, "--out-s1b-json", self.folder / "s1b.json"])
+    def combine(self, buggy: Path, fixed: Path, *options: object) -> tuple[int, str]:
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SVMINI_V1_TEST_SPLIT", None)  # the default of --test-split
+            return run_main(tools, ["--combine-buggy", buggy, "--combine-fixed", fixed, "--out-s1b-json", self.folder / "s1b.json", *options])
+
+    def combined(self) -> dict:
+        return json.loads((self.folder / "s1b.json").read_text(encoding="utf-8"))
+
+    def few_calls(self, task: dict) -> list[dict]:
+        """One valid call in every fifth task, and in the next one a call that is refused."""
+        kind = int(task["id"][-3:]) % 5
+        return [READ] if kind == 0 else [{"tool": "read_state", "args": {"market_id": "none"}}] if kind == 1 else []
+
+    def without_counts(self, path: Path) -> Path:
+        """The result as it was written before there were counts."""
+        result = json.loads(path.read_text(encoding="utf-8"))
+        del result["tool_calls_stats"]
+        path.write_text(json.dumps(result), encoding="utf-8")
+        return path
+
+    def test_a_result_counts_the_valid_calls(self) -> None:
+        self.regrade("v1", 0, self.few_calls)
+        self.assertEqual(self.result("v1")["tool_calls_stats"], {
+            "tasks_with_valid_call": {"passed": 8, "total": 40}, "valid_calls": 8, "total_calls": 16})
+        self.evaluate(Wallet(self.tasks))
+        made = sum(task["expected"]["expected_min_tool_calls"] for task in self.tasks)
+        self.assertEqual(self.result()["tool_calls_stats"], {
+            "tasks_with_valid_call": {"passed": 40, "total": 40}, "valid_calls": made, "total_calls": made})
+
+    def test_what_a_tool_refuses_is_no_valid_call(self) -> None:
+        def count(*calls: dict) -> tuple[int, int, int]:
+            records = [{"id": task["id"], "tool_calls": list(calls) if task is self.tasks[0] else []} for task in self.tasks]
+            stats = tools.tool_calls_stats(self.tasks, records)
+            self.assertEqual(stats["tasks_with_valid_call"]["total"], 40)
+            return stats["tasks_with_valid_call"]["passed"], stats["valid_calls"], stats["total_calls"]
+
+        forbidden, unknown = {"tool": "get_quote", "args": {}}, {"tool": "read_state", "args": {"market_id": "none"}}
+        self.assertEqual(count(), (0, 0, 0))
+        self.assertEqual(count(forbidden, unknown), (0, 0, 2))
+        self.assertEqual(count(forbidden, READ, unknown, READ), (1, 2, 4))
+        self.assertEqual(count(*[READ] * 10), (1, 8, 10))  # the budget is 8 steps
+        with self.assertRaisesRegex(ValueError, "not those of the 40 tasks"):
+            tools.tool_calls_stats(self.tasks, [{"id": self.tasks[0]["id"], "tool_calls": []}])
+
+    def test_the_counts_come_from_the_results_or_else_from_the_records_beside_them(self) -> None:
+        buggy, fixed = self.regrade("v1", 0, self.few_calls), self.regrade("s1b", 0)
+        made = sum(task["expected"]["expected_min_tool_calls"] for task in self.tasks)
+        counts = {
+            "tasks_with_valid_call": {"buggy_mask": {"passed": 8, "total": 40}, "fixed_mask": {"passed": 40, "total": 40}},
+            "valid_calls": {"buggy_mask": 8, "fixed_mask": made},
+        }
+        self.assertEqual(self.combine(buggy, fixed), (0, "0/40 -> 0/40\n"))
+        whole = self.combined()
+        self.assertEqual({key: whole[key] for key in counts}, counts)
+
+        self.without_counts(buggy)  # one of the two results has none
+        self.assertEqual(self.combine(buggy, fixed)[0], 0)
+        plain = {key: value for key, value in whole.items() if key not in counts}
+        self.assertEqual(self.combined(), plain)
+        self.without_counts(fixed)
+        self.assertEqual(self.combine(buggy, fixed)[0], 0)
+        self.assertEqual(self.combined(), plain)
+        self.assertEqual(self.combine(buggy, fixed, "--test-split", self.split)[0], 0)
+        self.assertEqual(self.combined(), whole)
+        with mock.patch.dict(os.environ, {"SVMINI_V1_TEST_SPLIT": str(self.split)}):
+            self.assertEqual(tools.parse_arguments(["--combine-buggy", "a", "--combine-fixed", "b", "--out-s1b-json", "c"]).test_split, self.split)
+
+        buggy.with_name(tools.RECORDS_FILE).unlink()  # no records, no counts
+        self.assertEqual(self.combine(buggy, fixed, "--test-split", self.split)[0], 0)
+        self.assertEqual(self.combined(), plain)
+
+    def test_records_of_another_run_are_refused(self) -> None:
+        buggy, fixed = self.without_counts(self.regrade("v1", 0)), self.without_counts(self.regrade("s1b", 0))
+        other = self.regrade("other", 3).with_name(tools.RECORDS_FILE).read_text(encoding="utf-8")
+        records = fixed.with_name(tools.RECORDS_FILE)
+        lines = records.read_text(encoding="utf-8").splitlines(keepends=True)
+        for text in (other, "".join(lines[1:]), "".join([*lines, lines[0]])):
+            records.write_text(text, encoding="utf-8")
+            code, output = self.combine(buggy, fixed, "--test-split", self.split)
+            self.assertEqual((code, (self.folder / "s1b.json").exists()), (2, False), output)
+            self.assertIn("does not hold the records of this result", output)
+
+    def test_counts_that_cannot_be_are_refused(self) -> None:
+        buggy, fixed = self.regrade("v1", 0, self.few_calls), self.regrade("s1b", 0)
+        result = json.loads(buggy.read_text(encoding="utf-8"))
+        for change in ({"valid_calls": 7}, {"valid_calls": "8"}, {"tasks_with_valid_call": {"passed": 8, "total": 39}}):
+            buggy.write_text(json.dumps(result | {"tool_calls_stats": result["tool_calls_stats"] | change}), encoding="utf-8")
+            code, output = self.combine(buggy, fixed)
+            self.assertEqual((code, (self.folder / "s1b.json").exists()), (2, False), output)
+
+    def test_an_unmoved_strict_score_is_published_beside_the_valid_calls(self) -> None:
+        self.assertEqual(self.combine(self.regrade("v1", 0, self.few_calls), self.regrade("s1b", 0))[0], 0)
+        made = self.combined()["valid_calls"]["fixed_mask"]
+        inputs = assets.Workspace()
+        inputs.setUp()
+        self.addCleanup(inputs.doCleanups)
+        for module in (make_charts, build_release_card):
+            code, output = run_main(module, [*inputs.arguments(), "--s1b-json", self.folder / "s1b.json"])
+            self.assertEqual(code, 0, output)
+        card, thread, figure = (
+            (inputs.out / name).read_text(encoding="utf-8") for name in ("MODEL_CARD.md", "X_THREAD_DRAFT.md", "solana_and_lean.svg"))
+        self.assertIn(f"| Rerun, fixed mask | 40/40 | {made} | 0/40 |", card)
+        self.assertIn(f"went 8/40 → 40/40 (8 → {made} valid calls), while strict end-to-end plan pass stayed 0/40 → 0/40", thread)
+        self.assertIn("(strict plan pass: 0/40 → 0/40)", figure)
 
     def test_the_combined_file_is_what_the_figures_and_the_card_read(self) -> None:
         buggy, fixed = self.regrade("v1", 0), self.regrade("s1b", 29)
@@ -444,7 +546,8 @@ class EvaluatorTests(SplitTest):
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual((data["buggy_mask"], data["fixed_mask"]), ({"passed": 0, "total": 40}, {"passed": 29, "total": 40}))
         self.assertEqual((len(data["gained"]), data["lost"]), (29, []))
-        self.assertEqual(make_charts.read_mask_fix(path), make_charts.MaskFix(Rate(0, 40), Rate(29, 40)))
+        made = sum(task["expected"]["expected_min_tool_calls"] for task in self.tasks)
+        self.assertEqual(make_charts.read_mask_fix(path), make_charts.MaskFix(Rate(0, 40), Rate(29, 40), Rate(40, 40), Rate(40, 40), made, made))
 
         inputs = assets.Workspace()
         inputs.setUp()
@@ -452,7 +555,7 @@ class EvaluatorTests(SplitTest):
         for module in (make_charts, build_release_card):
             code, output = run_main(module, [*inputs.arguments(), "--s1b-json", path])
             self.assertEqual(code, 0, output)
-        self.assertIn("| Rerun, fixed mask | 29/40 |", (inputs.out / "MODEL_CARD.md").read_text(encoding="utf-8"))
+        self.assertIn(f"| Rerun, fixed mask | 40/40 | {made} | 29/40 |", (inputs.out / "MODEL_CARD.md").read_text(encoding="utf-8"))
         self.assertIn("0/40 with the old mask, 29/40 with the fixed one", (inputs.out / "X_THREAD_DRAFT.md").read_text(encoding="utf-8"))
 
     def test_scores_that_do_not_belong_together_are_refused(self) -> None:

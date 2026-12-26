@@ -231,12 +231,20 @@ def bug_post(release: Release) -> list[str]:
     )
     if fix and rerun_trains_more():
         layers += ". the rerun does too, so the difference is not the mask alone"
+    score = ""
+    if fix and fix.leads_with_calls:
+        score = (
+            f"same v1 data with the fixed mask: tasks making valid tool calls went {fix.valid_call_buggy} → {fix.valid_call_fixed} "
+            f"({fix.valid_calls_buggy} → {fix.valid_calls_fixed} valid calls), while strict end-to-end plan pass stayed {fix.buggy} → {fix.fixed}"
+        )
+    elif fix:
+        score = f"tool tasks, same data: {fix.buggy} with the old mask, {fix.fixed} with the fixed one"
     return [
         "v1 had a bug, and it was mine",
         "the chat template puts an empty <think> block only in front of the last answer. my mask counted it for every answer, so all "
         "earlier labels slid by the length of that block. v1 never learned how a tool call starts, and it did learn how the next user "
         "message starts",
-        f"tool tasks, same data: {fix.buggy} with the old mask, {fix.fixed} with the fixed one" if fix else "",
+        score,
         layers,
         "now an example is thrown out unless its labels decode back to exactly the answer",
     ]
@@ -456,7 +464,17 @@ def bug_section(release: Release) -> str:
     )
     parts = ["## What was wrong in v1", text]
     if fix:
-        parts.append(table(("Training on the v1 data", "Tool tasks"), [("v1, buggy mask", fix.buggy), ("Rerun, fixed mask", fix.fixed)]))
+        if fix.has_calls:
+            parts += [
+                table(("Training on the v1 data", "Tasks with valid tool calls", "Valid calls", "Strict plan pass"), [
+                    ("v1, buggy mask", fix.valid_call_buggy, fix.valid_calls_buggy, fix.buggy),
+                    ("Rerun, fixed mask", fix.valid_call_fixed, fix.valid_calls_fixed, fix.fixed),
+                ]),
+                "A call is valid if a tool of the task accepted it. A strict pass also needs enough valid calls, the right operations in the right "
+                "order with exact parameters, and the right state at the end.",
+            ]
+        else:
+            parts.append(table(("Training on the v1 data", "Tool tasks"), [("v1, buggy mask", fix.buggy), ("Rerun, fixed mask", fix.fixed)]))
         if rerun_trains_more():
             parts.append(
                 f"The rerun also trains all {len(LORA_TARGET_MODULES)} projections, where v1 trained {len(V1_PROJECTIONS)}. So the difference is "

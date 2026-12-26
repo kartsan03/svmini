@@ -267,9 +267,14 @@ class Workspace(unittest.TestCase):
         extra = options.pop("extra", [])
         return make_charts.load_inputs(parser.parse_args([*self.arguments(**options), *map(str, extra)]))
 
-    def mask_fix(self, buggy: int = 0, fixed: int = 29) -> Path:
+    def mask_fix(self, buggy: int = 0, fixed: int = 29, tasks: tuple[int, int] | None = None, calls: tuple[int, int] = (9, 77)) -> Path:
+        """The scores of the tool tasks. With `tasks`, also in how many of them a call was valid, and how many calls were."""
         records = [{"id": f"tool-{number}", "passed": number < buggy} for number in range(40)]
-        return self.save("s1b.json", {"buggy_mask": records, "fixed_mask": {"passed": fixed, "total": 40}})
+        data = {"buggy_mask": records, "fixed_mask": {"passed": fixed, "total": 40}}
+        if tasks:
+            data["tasks_with_valid_call"] = {key: {"passed": count, "total": 40} for key, count in zip(data, tasks)}
+            data["valid_calls"] = dict(zip(("buggy_mask", "fixed_mask"), calls))
+        return self.save("s1b.json", data)
 
 
 # ---- charts
@@ -428,6 +433,57 @@ class OtherFigureTests(Workspace):
                 for text in ("0/40", "29/40", "v1, buggy mask", "rerun, fixed mask"):
                     self.assertIn(text, words)
                 self.assertIn("tool tasks, same v1 data" + "; the rerun adds DeltaNet layers" * confounded, words)
+
+    def mask_panel(self, *scores: object) -> tuple[list[dict], list[tuple[str, float]]]:
+        """The texts of the panel, and the colour and share of each bar in it. Nothing is drawn for a share of 0."""
+        canvas = draw("solana_and_lean", self.inputs(extra=["--s1b-json", self.mask_fix(*scores)]))
+        top = next(shape["y"] for shape in texts(canvas) if shape["text"] == "The v1 chat mask bug")
+        bars = [shape for kind, shape in canvas.shapes if kind == "rect" and shape["x"] > 900 and shape["y"] > top]
+        colors = {value: name for name, value in make_charts.LIGHT.items() if name in ("v1", "v2", "baseline", "grid")}
+        full = next(bar["w"] for bar in bars if colors[bar["color"]] == "grid")
+        shares = [(colors[bar["color"]], round(bar["w"] / full, 3)) for bar in bars if colors[bar["color"]] != "grid"]
+        return [shape for shape in texts(canvas) if shape["x"] > 900 and shape["y"] >= top], shares
+
+    def test_the_valid_calls_are_drawn_if_the_strict_score_did_not_move(self) -> None:
+        for config, confounded in self.rerun_configs():
+            with self.subTest(confounded=confounded), mock.patch.object(make_charts, "S1B_CONFIG", config):
+                shapes, bars = self.mask_panel(0, 0, (7, 38))
+                words = [shape["text"] for shape in shapes]
+                note = "tasks with valid tool calls (strict plan pass: 0/40 → 0/40)" + "; the rerun adds DeltaNet layers" * confounded
+                self.assertIn(note, " ".join(words))
+                self.assertEqual(note in words, not confounded)  # the longer one needs two lines
+                self.assertEqual(words[-4:], ["v1, buggy mask", "7/40", "rerun, fixed mask", "38/40"])
+                self.assertEqual(bars, [("v1", 0.175), ("v2", 0.95)])
+                measure = make_charts.Canvas(1600, 900, make_charts.LIGHT, make_charts.Fonts()).measure
+                for shape in shapes:
+                    if shape["anchor"] == "start":
+                        self.assertLessEqual(shape["x"] + measure(shape["text"], shape["size"], shape["bold"]), 1600 - make_charts.MARGIN)
+        self.assertEqual(self.mask_panel(0, 0, (9, 9))[1], [("v1", 0.225), ("baseline", 0.225)])  # no gain, no accent
+
+    def test_the_strict_score_is_drawn_if_it_moved(self) -> None:
+        for scores in ((0, 29), (0, 0), (5, 3)):
+            plain = self.mask_panel(*scores)
+            self.assertEqual(plain[1], [(name, count / 40) for name, count in zip(("v1", "baseline"), scores) if count])
+            self.assertEqual([shape["text"] for shape in plain[0]][-3::2], [f"{count}/40" for count in scores])
+            if scores != (0, 0):
+                self.assertEqual(self.mask_panel(*scores, (7, 38)), plain)
+
+    def test_counts_of_valid_calls_are_checked(self) -> None:
+        self.assertEqual(make_charts.read_mask_fix(self.mask_fix()), make_charts.MaskFix(Rate(0, 40), Rate(29, 40)))
+        self.assertEqual(
+            make_charts.read_mask_fix(self.mask_fix(0, 0, (7, 38))), make_charts.MaskFix(Rate(0, 40), Rate(0, 40), Rate(7, 40), Rate(38, 40), 9, 77))
+        for calls in ((6, 77), (9, 37), (True, 77), ("9", 77), (9.0, 77), (None, 77)):  # each task has at least one
+            with self.subTest(calls=calls), self.assertRaisesRegex(Refused, "valid calls do not fit"):
+                make_charts.read_mask_fix(self.mask_fix(0, 0, (7, 38), calls))
+        with self.assertRaisesRegex(Refused, "valid calls do not fit"):
+            make_charts.read_mask_fix(self.mask_fix(0, 0, (0, 38)))
+        whole = json.loads(self.mask_fix(0, 0, (7, 38)).read_text(encoding="utf-8"))
+        for key in ("tasks_with_valid_call", "valid_calls"):
+            with self.assertRaisesRegex(Refused, "belong together"):
+                make_charts.read_mask_fix(self.save("half.json", {name: value for name, value in whole.items() if name != key}))
+        whole["tasks_with_valid_call"]["fixed_mask"]["total"] = 39
+        with self.assertRaisesRegex(Refused, "counted over all 40 tasks"):
+            make_charts.read_mask_fix(self.save("other.json", whole))
 
 
 class ExtraBaselineTests(Workspace):
@@ -948,6 +1004,38 @@ class CardTests(Workspace):
                 self.assertEqual("not the mask alone" in third, confounded)
                 for caveat in ("The rerun also trains all 12 projections, where v1 trained 7", "not due to the mask alone", "changed two things"):
                     self.assertEqual(caveat in card, confounded, caveat)
+
+    def test_an_unmoved_strict_score_stands_beside_the_valid_calls(self) -> None:
+        for config, confounded in self.rerun_configs():
+            with self.subTest(confounded=confounded), mock.patch.object(make_charts, "S1B_CONFIG", config):
+                card, thread = self.build("--s1b-json", self.mask_fix(0, 0, (7, 38)))
+                section = card.split("## What was wrong in v1")[1].split("\n## ")[0]
+                self.assertIn(
+                    "| Training on the v1 data | Tasks with valid tool calls | Valid calls | Strict plan pass |\n| --- | --- | --- | --- |\n"
+                    "| v1, buggy mask | 7/40 | 9 | 0/40 |\n| Rerun, fixed mask | 38/40 | 77 | 0/40 |\n", section)
+                self.assertIn("A call is valid if a tool of the task accepted it. A strict pass also needs", section)
+                third = self.posts(thread)[2].split("\n\n")
+                self.assertIn(
+                    "same v1 data with the fixed mask: tasks making valid tool calls went 7/40 → 38/40 (9 → 77 valid calls), while strict "
+                    "end-to-end plan pass stayed 0/40 → 0/40", third)
+                self.assertNotIn("with the old mask", thread)
+                shown = set(re.findall(r"(?<![\w/])\d+/40(?![\w/])", card + thread))
+                self.assertEqual(shown, {"0/40", "7/40", "38/40"})
+                for text in (card, thread):
+                    self.assertEqual(make_charts.public_problems("text", text), [])
+                self.assertEqual("not due to the mask alone" in section, confounded)
+                self.assertEqual("changed two things" in card.split("## LIMITATIONS")[1], confounded)
+
+    def test_a_strict_score_that_moved_leads_the_post(self) -> None:
+        for buggy, fixed in ((0, 29), (5, 3)):
+            card, thread = self.build("--s1b-json", self.mask_fix(buggy, fixed, (7, 38)))
+            self.assertIn(f"| v1, buggy mask | 7/40 | 9 | {buggy}/40 |\n| Rerun, fixed mask | 38/40 | 77 | {fixed}/40 |", card)
+            self.assertIn(f"tool tasks, same data: {buggy}/40 with the old mask, {fixed}/40 with the fixed one", self.posts(thread)[2])
+            self.assertNotIn("valid tool calls", thread)
+        card, thread = self.build("--s1b-json", self.mask_fix(0, 0))  # nothing was counted
+        self.assertIn("| Training on the v1 data | Tool tasks |\n| --- | --- |\n| v1, buggy mask | 0/40 |\n| Rerun, fixed mask | 0/40 |", card)
+        self.assertIn("0/40 with the old mask, 0/40 with the fixed one", self.posts(thread)[2])
+        self.assertNotIn("alid call", card + thread)
 
     def test_the_card_names_the_format_that_the_merge_report_names(self) -> None:
         for dtype, name, other in (("float16", "FP16", "FP32"), ("float32", "FP32", "FP16")):

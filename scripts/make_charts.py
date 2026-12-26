@@ -18,7 +18,8 @@ fp16, which is what `merge_lora.py` saves, or with bf16 if only that was scored.
 `--extra-baseline "Qwen4-35B-A3B=runs/eval/qwen4_35ba3b"` shows one more model beside base, v1 and v2, up to three times. Its scores come
 from the entry that `recompute_scores.py` wrote for this folder, and it must have been run under the same protocol.
 `--s1b-json` holds {"buggy_mask": SCORE, "fixed_mask": SCORE}. A SCORE is {"passed": 3, "total": 40} or a list of
-{"id": ..., "passed": true}.
+{"id": ..., "passed": true}. It may also hold {"tasks_with_valid_call": {"buggy_mask": SCORE, "fixed_mask": SCORE}, "valid_calls":
+{"buggy_mask": COUNT, "fixed_mask": COUNT}}, as `eval_s1b_tools.py` counts them. The figure shows them if the strict score did not move.
 
 The PNG files need Pillow. Without it only the SVG files are written. Exit code 0 means drawn, 2 means refused.
 """
@@ -375,8 +376,33 @@ def read_weights(manifest: Mapping, report: Mapping | None, name: str | None) ->
 
 
 class MaskFix(NamedTuple):
+    """The strict scores of the tool tasks. If they were counted, also the tasks with a valid tool call, and all valid calls."""
+
     buggy: Rate
     fixed: Rate
+    valid_call_buggy: Rate | None = None
+    valid_call_fixed: Rate | None = None
+    valid_calls_buggy: int | None = None
+    valid_calls_fixed: int | None = None
+
+    @property
+    def has_calls(self) -> bool:
+        return self.valid_call_buggy is not None and self.valid_call_fixed is not None
+
+    @property
+    def leads_with_calls(self) -> bool:
+        """Whether the strict score did not move, so that only the valid calls can tell the runs apart."""
+        return self.has_calls and self.fixed.passed == self.buggy.passed
+
+
+def read_valid_calls(tasks: Any, calls: Any, where: str, total: int) -> tuple[Rate, int]:
+    """The tasks with a valid tool call, and all valid calls. Each such task has at least one."""
+    rate = read_rate(tasks, where)
+    if rate is None or rate.total != total:
+        raise Refused(f"{where}: the valid calls must be counted over all {total} tasks")
+    if type(calls) is not int or calls < rate.passed or (calls > 0 and not rate.passed):
+        raise Refused(f"{where}: {calls!r} valid calls do not fit {rate} tasks with one")
+    return rate, calls
 
 
 def read_mask_fix(path: Path) -> MaskFix:
@@ -384,7 +410,14 @@ def read_mask_fix(path: Path) -> MaskFix:
     buggy, fixed = (read_rate(data[key], f"{path.name}/{key}") for key in ("buggy_mask", "fixed_mask"))
     if buggy is None or fixed is None or buggy.total != fixed.total:
         raise Refused(f"{path.name}: both runs must cover the same tasks")
-    return MaskFix(buggy, fixed)
+    tasks, calls = data.get("tasks_with_valid_call"), data.get("valid_calls")
+    if tasks is None and calls is None:
+        return MaskFix(buggy, fixed)
+    if tasks is None or calls is None:
+        raise Refused(f"{path.name}: `tasks_with_valid_call` and `valid_calls` belong together")
+    (some_buggy, all_buggy), (some_fixed, all_fixed) = (
+        read_valid_calls(tasks[key], calls[key], f"{path.name}/{key}", buggy.total) for key in ("buggy_mask", "fixed_mask"))
+    return MaskFix(buggy, fixed, some_buggy, some_fixed, all_buggy, all_fixed)
 
 
 def rerun_trains_more() -> bool:
@@ -943,8 +976,14 @@ def solana_and_lean(inputs: Inputs, colors: Mapping[str, str], fonts: Fonts) -> 
     if fix := inputs.mask_fix:
         y = 480
         also = "; the rerun adds DeltaNet layers" if rerun_trains_more() else ""
-        heading(canvas, x, y, "The v1 chat mask bug", f"tool tasks, same v1 data{also}")
-        _bars(canvas, x, y + 66, width, [("v1, buggy mask", fix.buggy, "v1"), ("rerun, fixed mask", fix.fixed, "baseline")], 190)
+        note, before, after, color = f"tool tasks, same v1 data{also}", fix.buggy, fix.fixed, "baseline"
+        if fix.leads_with_calls:
+            note = f"tasks with valid tool calls (strict plan pass: {fix.buggy} → {fix.fixed}){also}"
+            before, after = fix.valid_call_buggy, fix.valid_call_fixed
+            color = "v2" if after.passed > before.passed else "baseline"
+        canvas.text(x, y, "The v1 chat mask bug", 25, bold=True)
+        under = canvas.paragraph(x, y + 28, note, 18, "soft", width)  # as in `heading`, but the longer note needs two lines
+        _bars(canvas, x, under + 13, width, [("v1, buggy mask", before, "v1"), ("rerun, fixed mask", after, color)], 190)
         drawn.append(True)
     return canvas if any(drawn) else None
 
